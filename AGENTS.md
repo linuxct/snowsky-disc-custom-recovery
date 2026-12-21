@@ -2,9 +2,11 @@
 
 This repository owns the DISC custom SPL and custom recovery together. The working custom firmware installer applet is a separate project. Keep its current minimal recovery intact until both replacements are hardware-verified and ready for integration. The installer will then consume the tested recovery and SPL from this project, not maintain a second implementation.
 
+Installation must work on the DISC itself, without a PC, USB boot or Cloner. The initial entry into a verified custom recovery must not depend on the PLAY patch already being present. Keep the patcher in this project and never make an ordinary recovery boot or OS update authorize a bootloader write.
+
 ## Hardware baseline
 
-The owner confirmed both live screens on the DISC: MAIN released and REC with PLAY held, first with `--boot-auto` (`25af430`), then with `--boot-factory` (`baf5a37`) using FiiO initialization and the patched selector. Pending recovery priority is model-tested only. Neither USB experiment establishes NAND cold boot.
+The owner confirmed both live screens on the DISC: MAIN released and REC with PLAY held, first with `--boot-auto` (`25af430`), then with `--boot-factory` (`baf5a37`) using FiiO initialization and the patched selector. After the `83b5567` installation procedure the owner reported the expected normal and PLAY cold boots. This is a hardware report for one player, not an independently captured readback or a test of installation through Linux MTD. Pending recovery priority is model-tested only.
 
 ## Test checkpoints
 
