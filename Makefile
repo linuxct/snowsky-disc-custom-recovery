@@ -15,7 +15,7 @@ SPL_FLAGS := -EL -march=mips32r2 -mabi=32 -msoft-float -G0 -mno-abicalls -fno-pi
              -fdata-sections -I$(SPL_DIR) -Wl,--build-id=none,--gc-sections,-T,spl/ram.ld
 SPL_PYTHON ?= $(if $(wildcard .build/spl-env/bin/python),.build/spl-env/bin/python,python3)
 
-.PHONY: spl spl-env spl-test
+.PHONY: spl spl-env spl-test factory-test
 SPL_READERS := $(addprefix $(SPL_DIR)/,probe.bin boot-recovery.bin boot-auto.bin)
 SPL_IMAGES := $(SPL_READERS) $(SPL_DIR)/set-recovery.bin
 spl: $(SPL_READERS)
@@ -45,6 +45,17 @@ $(SPL_IMAGES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
 	if [[ '$(@F)' != set-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
+
+# Local overlay only. No FiiO image is linked or distributed.
+$(SPL_DIR)/factory-play.bin: spl/factory-play.S Makefile
+	mkdir -p $(@D)
+	$(CC) -EL -march=mips32r2 -mabi=32 -mno-abicalls -fno-pic -nostdlib -static \
+		-Wl,--build-id=none,--section-start=.selector=0xb2403940,-e,selector \
+		$< -o $(@:.bin=.elf)
+	$(CROSS)objcopy -j .selector -O binary $(@:.bin=.elf) $@
+
+factory-test: $(SPL_DIR)/factory-play.bin
+	$(SPL_PYTHON) tests/test_factory.py
 
 spl-test: $(SPL_IMAGES)
 	$(SPL_PYTHON) tests/test_spl.py
