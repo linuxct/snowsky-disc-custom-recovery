@@ -336,7 +336,7 @@ void view_show(const struct page *p, int focus) {
     int inset = long_warning ? 12 : 0;
     label(45 + inset, 208, TITLE, p->error ? RED : GREEN, p->title);
     if (p->message) {
-        int multiline = p->count == 1 && !p->detail && !p->warning && !p->digest;
+        int multiline = p->count == 1 && !p->warning && !p->digest;
         /* At y=74 the round panel has room for 266 px. Keep long live
          * statuses and failure reasons legible without scrolling them. */
         enum type face = BODY;
