@@ -7,15 +7,15 @@
 
 static void notice(const char *title, const char *message, const char *sha, int failed) {
     struct page p = {.title = title, .message = message, .digest = sha, .error = failed,
-                     .row = {"Back"}, .count = 1};
+                     .row = {"Back"}, .icon = {BACK_ICON}, .count = 1};
     choose(&p, 0);
 }
 
 static int confirm(const char *title, const char *message, const char *warning,
-                   const char *sha, const char *action) {
+                   const char *sha, const char *action, enum row_icon icon) {
     struct page p = {.title = title, .message = message, .warning = warning,
                      .digest = sha, .row = {"Cancel", action}, .count = 2,
-                     .confirm = 1};
+                     .icon = {CANCEL_ICON, icon}, .confirm = 1};
     return choose(&p, 0) == 1;
 }
 
@@ -44,7 +44,8 @@ static void show_log(void) {
 }
 
 static void backup(void) {
-    if (!confirm("Backup", "Save MainOS to SD", "Keep the card inserted", NULL, "Save backup")) return;
+    if (!confirm("Backup", "Save MainOS to SD", "Keep the card inserted",
+                 NULL, "Save backup", BACKUP_ICON)) return;
     struct job job = {.op = SAVE};
     const char *err = perform(&job, "Backing up");
     if (err) { notice("Backup failed", err, NULL, 1); return; }
@@ -129,7 +130,8 @@ static const char *select_image(int restore) {
     char digest[65];
     sha_text(job.sha, digest);
     if (!confirm(title, name, "This replaces MainOS",
-                 digest, restore ? "Restore MainOS" : "Install")) return NULL;
+                 digest, restore ? "Restore MainOS" : "Install",
+                 restore ? NO_ICON : CHECK_ICON)) return NULL;
     job.op = APPLY;
     return flash(&job);
 }
@@ -138,7 +140,7 @@ static void custom_spl_status(const char *title) {
     const struct page p = {.title = title, .message = "Custom SPL installed",
                            .warning = "Hold PLAY during a fresh boot\nto boot into recovery",
                            .footer = "Default: MainOS",
-                           .row = {"Back"}, .count = 1};
+                           .row = {"Back"}, .icon = {BACK_ICON}, .count = 1};
     choose(&p, 0);
 }
 
@@ -159,14 +161,16 @@ static void bootloader(int restore) {
         const struct page about = {
             .title = "Custom SPL", .message = "Go to recovery anytime",
             .detail = "Hold PLAY at power-on\nto open Recovery even if\nMainOS won't boot.",
-            .row = {"Cancel", "Continue"}, .count = 2, .confirm = 1
+            .row = {"Cancel", "Continue"}, .icon = {CANCEL_ICON, CHECK_ICON},
+            .count = 2, .confirm = 1
         };
         if (choose(&about, 0) != 1) return;
     }
     if (!confirm(restore ? "Restore SPL" : "Custom SPL",
                  restore ? "Remove Custom SPL" : "Replace the stock SPL?",
                  "Power loss can prevent boot", NULL,
-                 restore ? "Restore stock SPL" : "Install Custom SPL")) return;
+                 restore ? "Restore stock SPL" : "Install Custom SPL",
+                 restore ? NO_ICON : CHECK_ICON)) return;
     job.op = CHANGE_SPL;
     err = perform(&job, "Writing SPL");
     if (spl_unsafe()) return;
@@ -184,7 +188,7 @@ static void change_boot(int recovery) {
 
 static void advanced(void) {
     const struct page p = {.title = "Advanced", .row = {"View log", "Mount SD", "Eject SD",
-                           "Restore stock SPL", "Back"}, .count = 5};
+                           "Restore stock SPL", "Back"}, .icon = {[4] = BACK_ICON}, .count = 5};
     const char *err;
     switch (choose(&p, 0)) {
     case 0: show_log(); break;
@@ -214,7 +218,7 @@ static const char *failed(enum install_state state, const char *error) {
     case 3: show_log(); break;
     case 4:
         if (untouched && confirm("Cancel install", "MainOS was not erased", "Discard pending request?",
-                                 NULL, "Boot MainOS")) change_boot(0);
+                                 NULL, "Boot MainOS", NO_ICON)) change_boot(0);
         break;
     }
     return NULL;
@@ -254,7 +258,8 @@ void recovery_menu(const char *lock_error) {
             continue;
         }
         const struct page home = {.title = "Disc Recovery", .live_status = 1, .count = 6,
-            .row = {"Install", "Backup", "Restore", "Install Custom SPL", "Advanced", "Reboot"}};
+            .row = {"Install", "Backup", "Restore", "Install Custom SPL", "Advanced", "Reboot"},
+            .icon = {INSTALL_ICON, BACKUP_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, REBOOT_ICON}};
         focus = choose(&home, focus);
         const char *err = NULL;
         switch (focus) {
@@ -264,7 +269,7 @@ void recovery_menu(const char *lock_error) {
         case 4: advanced(); break;
         case 5: {
             const struct page reboot = {.title = "Reboot", .message = "Select boot target",
-                .row = {"MainOS", "Recovery", "Back"}, .count = 3};
+                .row = {"MainOS", "Recovery", "Back"}, .icon = {[2] = BACK_ICON}, .count = 3};
             int target = choose(&reboot, 0);
             if (target != 2) change_boot(target);
             break;

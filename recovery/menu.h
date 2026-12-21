@@ -5,9 +5,15 @@
 #include "actions.h"
 
 #define ROWS 6
+enum row_icon {
+    NO_ICON, BACK_ICON, CANCEL_ICON, CHECK_ICON, BACKUP_ICON,
+    INSTALL_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, REBOOT_ICON
+};
+
 struct page {
     const char *title, *message, *detail, *warning, *digest, *footer;
     const char *row[ROWS];
+    enum row_icon icon[ROWS];
     /* Lists share a sliding window. Index zero is Back or the parent folder. */
     const struct listing *files;
     const char *const *log;

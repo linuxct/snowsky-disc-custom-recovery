@@ -90,7 +90,7 @@ int view_tapped(void) {
     return row;
 }
 
-enum { SELECT_KEY = ROWS, FOLDER_ICON, FILE_ICON, UP_ICON };
+enum { SELECT_KEY = REBOOT_ICON + 1, FOLDER_ICON, FILE_ICON, UP_ICON };
 
 /* Native LVGL strokes stay antialiased at the panel's actual pixel grid. */
 static void icon(lv_event_t *event) {
@@ -99,13 +99,16 @@ static void icon(lv_event_t *event) {
     lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(event);
     lv_area_t bounds;
     lv_obj_get_coords(obj, &bounds);
-    int x = 70, y = (bounds.y1 + bounds.y2) / 2;
+    int y = (bounds.y1 + bounds.y2) / 2;
+    int button = lv_obj_check_type(obj, &lv_label_class);
+    int selected = lv_obj_get_style_border_width(obj, 0) != 0;
+    int list = index >= FOLDER_ICON;
+    int x = button ? bounds.x1 + 10 : list ? bounds.x1 + 22 : 70;
     lv_draw_line_dsc_t pen;
     lv_draw_line_dsc_init(&pen);
     pen.width = 2;
     pen.round_start = pen.round_end = 1;
-    int selected = lv_obj_get_style_border_width(obj, 0) != 0;
-    pen.color = lv_color_hex(selected ? AMBER : MUTED);
+    pen.color = button ? lv_obj_get_style_text_color(obj, 0) : lv_color_hex(selected ? AMBER : MUTED);
     lv_draw_arc_dsc_t arc;
     lv_draw_arc_dsc_init(&arc);
     arc.color = pen.color;
@@ -114,8 +117,22 @@ static void icon(lv_event_t *event) {
     lv_point_t center = {x, y};
 #define STROKE(a, b, c, d) lv_draw_line(ctx, &pen, &(lv_point_t){x+(a), y+(b)}, &(lv_point_t){x+(c), y+(d)})
     switch (index) {
-    case 0: case 1: { /* Install / Backup */
-        int to = index ? -8 : 3;
+    case BACK_ICON:
+        STROKE(-8, 0, 8, 0);
+        STROKE(-8, 0, -2, -6);
+        STROKE(-8, 0, -2, 6);
+        break;
+    case CANCEL_ICON:
+        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
+        STROKE(-3, -3, 3, 3);
+        STROKE(-3, 3, 3, -3);
+        break;
+    case CHECK_ICON:
+        STROKE(-8, 0, -3, 5);
+        STROKE(-3, 5, 8, -6);
+        break;
+    case INSTALL_ICON: case BACKUP_ICON: {
+        int to = index == BACKUP_ICON ? -8 : 3;
         STROKE(0, -8, 0, 3);
         STROKE(-4, -2, 0, to);
         STROKE(4, -2, 0, to);
@@ -124,20 +141,20 @@ static void icon(lv_event_t *event) {
         STROKE(8, 8, 8, 4);
         break;
     }
-    case 2:
+    case RESTORE_ICON:
         lv_draw_arc(ctx, &arc, &center, 9, 215, 515);
         STROKE(-8, -8, -8, -3);
         STROKE(-8, -3, -3, -3);
         STROKE(0, -4, 0, 0);
         STROKE(0, 0, 3, 2);
         break;
-    case 3:
+    case SPL_ICON:
         lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
         STROKE(-2, -4, -2, 4);
         STROKE(-2, 4, 4, 0);
         STROKE(-2, -4, 4, 0);
         break;
-    case 4:
+    case ADVANCED_ICON:
         for (int i = -1; i <= 1; ++i) {
             int k = i ? -3 : 3;
             STROKE(-8, i * 6, k - 2, i * 6);
@@ -145,12 +162,11 @@ static void icon(lv_event_t *event) {
             lv_draw_arc(ctx, &arc, &(lv_point_t){x + k, y + i * 6}, 3, 0, 360);
         }
         break;
-    case 5:
+    case REBOOT_ICON:
         lv_draw_arc(ctx, &arc, &center, 9, 305, 595);
         STROKE(0, -9, 0, -1);
         break;
     case FOLDER_ICON: case UP_ICON:
-        x = bounds.x1 + 22;
         STROKE(-9, -7, -3, -7);
         STROKE(-3, -7, 0, -4);
         STROKE(0, -4, 9, -4);
@@ -164,7 +180,6 @@ static void icon(lv_event_t *event) {
         }
         break;
     case FILE_ICON:
-        x = bounds.x1 + 22;
         STROKE(-6, -8, 2, -8);
         STROKE(2, -8, 7, -3);
         STROKE(2, -8, 2, -3);
@@ -181,7 +196,7 @@ static void icon(lv_event_t *event) {
         STROKE(5, 0, -3, -5);
         break;
     }
-    if (selected && index < ROWS) {
+    if (selected && !list) {
         x = 290;
         STROKE(-2, -4, 2, 0);
         STROKE(2, 0, -2, 4);
@@ -277,22 +292,21 @@ static void show_list(const struct page *p, int focus) {
         lv_obj_add_event_cb(row, swipe, LV_EVENT_GESTURE, NULL);
         const char *value = parent ? ".." : "Back";
         char name[DISPLAY_BYTES];
-        if (p->files) {
-            int glyph = UP_ICON;
-            if (index) {
-                const struct card_entry *entry = &p->files->entries[index - 1];
-                glyph = entry->folder ? FOLDER_ICON : FILE_ICON;
-                display_name(name, entry->name);
-                value = name;
-            }
-            lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
-        } else if (index) value = p->log[index - 1];
+        int glyph = NO_ICON;
+        if (!index) glyph = UP_ICON;
+        else if (p->files) {
+            const struct card_entry *entry = &p->files->entries[index - 1];
+            glyph = entry->folder ? FOLDER_ICON : FILE_ICON;
+            display_name(name, entry->name);
+            value = name;
+        } else value = p->log[index - 1];
+        if (glyph) lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
         int compact = distance >= 70 && (y < 180 ? more_above : more_below);
         enum type face = selected ? SELECTED : compact ? SMALL : BODY;
-        lv_obj_t *text = text_box(y, width - (p->files ? 56 : 32), face,
+        lv_obj_t *text = text_box(y, width - (glyph ? 56 : 32), face,
                                   selected ? AMBER : WHITE, value, 1, selected);
         lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
-        if (p->files) lv_obj_set_x(text, 10);
+        if (glyph) lv_obj_set_x(text, 10);
         lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
     }
     char position[40];
@@ -353,13 +367,21 @@ void view_show(const struct page *p, int focus) {
         int width = buttons ? 244 : p->live_status ? 266 : y > 265 || y < 112 ? 240 : 262;
         lv_obj_t *row = menu_row(i, y, width, buttons ? 37 : step - 1, i == focus, buttons);
         enum type type = i == focus ? SELECTED : ITEM;
-        if (p->live_status && i == 3) type = i == focus ? EMPHASIS : BODY;
-        lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24, type,
+        int glyph = p->icon[i];
+        if (p->live_status && glyph == SPL_ICON) type = i == focus ? EMPHASIS : BODY;
+        int pad = glyph && !p->live_status ? 28 : 0;
+        lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24 - pad, type,
                                   i == focus ? AMBER : WHITE, p->row[i], 1, i == focus);
         if (p->live_status) {
-            lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)i);
+            lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
             lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
             lv_obj_set_x(text, 7);
+        } else if (glyph) {
+            /* Center the symbol and caption together without changing the tap target. */
+            lv_obj_set_style_pad_left(text, pad, 0);
+            lv_obj_set_style_max_width(text, width - 24, 0);
+            lv_obj_set_width(text, LV_SIZE_CONTENT);
+            lv_obj_add_event_cb(text, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
         }
         lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
     }
