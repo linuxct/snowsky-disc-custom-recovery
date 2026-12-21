@@ -350,8 +350,8 @@ def run(rom, args):
     rom.load(BASE, checked_image(DDR, DDR_SHA))
     rom.control(4, ENTRY)
     time.sleep(2)  # diskOS board clock + LPDDR3 setup returns to the mask ROM
-    if args.trace_ui:
-        trace_ui(rom)
+    if args.trace_ui or args.test_ui:
+        boot_ui(rom, args.test_ui)
         return
     if args.check_spl or args.install_play:
         install_play(rom, args.install_play)
@@ -374,15 +374,24 @@ def run(rom, args):
         watch(rom, before.flag)
 
 
-def trace_ui(rom):
-    archive = (BUILD / 'trace.tar').read_bytes()
-    probe = built_image('trace-ui')
-    if len(archive) != 32768 or hashlib.sha256(archive).hexdigest().encode() not in probe:
-        raise ValueError('RAM trace and kernel command do not match')
-    rom._transfer(0xa4000000, archive)
+def boot_ui(rom, test):
+    name = 'test' if test else 'trace'
+    archive = (BUILD / (name + '.tar')).read_bytes()
+    probe = built_image(name + '-ui')
+    if (not 0 < len(archive) <= 3 << 20 or len(archive) % 1024 or
+            hashlib.sha256(archive).hexdigest().encode() not in probe or
+            f'skip=65536 count={len(archive) // 1024};'.encode() not in probe):
+        raise ValueError('RAM archive and kernel command do not match')
+    for pos in range(0, len(archive), BLOCK):
+        rom._transfer(0xa4000000 + pos, archive[pos:pos + BLOCK])
     rom.load(ENTRY, probe)
-    print('Booting the installed Recovery UI with userdata offline. No NAND writes. '
-          'Green: SD log saved and unmounted. Yellow: RAM load failed. Red: SD log failed.', flush=True)
+    if test:
+        print('RAM test on the DISC Recovery kernel. Scripted menu actions, no NAND writes. '
+              'Pass: ends on Recovery locked / Userdata not mounted. Yellow: RAM load failed. '
+              'Red: test failed.', flush=True)
+    else:
+        print('Booting the installed Recovery UI with userdata offline. No NAND writes. '
+              'Green: SD log saved and unmounted. Yellow: RAM load failed. Red: SD log failed.', flush=True)
     rom.step(AUTO)
     print('Waiting for visual confirmation on the player; a USB disconnect is not proof of boot.')
 
@@ -391,6 +400,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--buttons-only', action='store_true', help='no DDR bootstrap or NAND access')
+    mode.add_argument('--test-ui', action='store_true',
+                      help='boot the candidate UI and MIPS menu suite in RAM; remove SD first')
     mode.add_argument('--trace-ui', action='store_true',
                       help='diagnose installed custom Recovery with userdata offline; save a new SD log')
     mode.add_argument('--boot-factory', type=Path, metavar='STOCK_DUMP',

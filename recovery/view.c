@@ -3,10 +3,7 @@
 #include <lvgl/lvgl.h>
 #include "menu.h"
 
-#ifndef FONT_DIR
-#define FONT_DIR "/usr/share/disc-recovery"
-#endif
-#define FACE(weight) FONT_DIR "/Nunito-" weight ".ttf"
+#define FACE(weight) "/usr/share/disc-recovery/Nunito-" weight ".ttf"
 
 enum type { SMALL, BODY, EMPHASIS, ITEM, SELECTED, TITLE };
 static lv_ft_info_t fonts[] = {

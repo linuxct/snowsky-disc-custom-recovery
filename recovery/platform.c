@@ -197,7 +197,10 @@ int platform_open(void) {
         ioctl(fb, FBIOGET_FSCREENINFO, &fixed) || ioctl(fb, FBIOGET_VSCREENINFO, &mode) ||
         !valid_layout(&mode, &fixed)) goto fail;
     memory = mmap(NULL, fixed.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb, 0);
-    if (memory == MAP_FAILED || gpio_write("/sys/class/backlight/backlight/brightness", "25")) goto fail;
+    if (memory == MAP_FAILED) goto fail;
+    /* The DISC Recovery kernel lights the panel without exposing a
+     * backlight class device. Keep its brightness if we can't change it. */
+    (void)gpio_write("/sys/class/backlight/backlight/brightness", "25");
 
     lv_init();
     static lv_color_t pixels[SIDE * 30];
@@ -212,19 +215,26 @@ int platform_open(void) {
     drv.sw_rotate = 1;
     display = lv_disp_drv_register(&drv);
     if (!display) goto fail;
-    open_inputs();
-    if (keys < 0) {
-        for (int i = 0; i < BUTTONS; ++i) {
-            buttons[i].fd = open_button(buttons[i].pin);
-            if (buttons[i].fd < 0) goto fail;
-        }
-    }
     ready = true;
-    platform_release();
     return 0;
 fail:
     platform_close();
     return -1;
+}
+
+int platform_open_controls(void) {
+    open_inputs();
+    if (keys < 0) {
+        for (int i = 0; i < BUTTONS; ++i) {
+            buttons[i].fd = open_button(buttons[i].pin);
+            if (buttons[i].fd < 0) return -1;
+        }
+    }
+    /* Fail closed before even an automatic install, but leave the display
+     * available so a missing key isn't mistaken for a stuck boot logo. */
+    if ((keys >= 0 ? read_keys(false) : read_buttons()) < 0) return -1;
+    platform_release();
+    return 0;
 }
 
 void platform_release(void) {

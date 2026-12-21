@@ -85,13 +85,35 @@ $(R)/test_nand: $(R)/inputs
 $(R)/test_power $(R)/test_image: $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(ENG)/tests/$(@F).c $(HOSTLINK) -o $@
 
-$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready
-	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -DFONT_DIR='"$(R)/nunito"' -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep \
-		$< recovery/menu.c recovery/view.c $(ENG)/squash.c $(RLIBS) $(RLINK) -o $@
+$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c recovery/platform.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
+	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep \
+		$< recovery/menu.c recovery/view.c $(ENG)/squash.c $(ENG)/gpio.c $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
+
+$(R)/test_fb.so: tests/test_fb.c recovery/recovery.mk
+	mkdir -p $(@D)
+	$(CC) $(ABI) $(RFLAGS) -fPIC -shared $< -o $@
+
+.PHONY: recovery-ui-test
+recovery-ui-test: $(RECOVERY) $(R)/test_menu $(R)/test_fb.so
+	bash tests/test_display.sh $(RECOVERY) $(R)
+
+# Build the RAM-only hardware test from the files inside the actual image.
+# No QEMU shim or test storage implementation is linked into recovery-ui.
+$(SPL_DIR)/test.tar: $(RECOVERY) $(R)/test_menu tests/test_ui.sh recovery/recovery.mk
+	mkdir -p $(@D)
+	set -e; tmp=$$(mktemp -d '$(R)/candidate.XXXXXXXX'); trap 'rm -rf "$$tmp"' EXIT; \
+	unsquashfs -no-progress -f -d "$$tmp" $< usr/bin/recovery-ui usr/share/disc-recovery etc/init.d/S98FIIO_recovery >/dev/null; \
+	tar -cf $@ --format=ustar --transform='s|^test_ui.sh$$|start.sh|' -C $(abspath tests) test_ui.sh \
+	    -C $(abspath $(R)) test_menu -C "$$PWD/$$tmp" usr etc
+	test "$$(stat -c %s $@)" -le 3145728
+
+.PHONY: recovery-ram-test
+recovery-ram-test: recovery-ui-test $(UI_PROBES)
+	@test -n "$$SPL_CAPTURE" || { echo 'Set SPL_CAPTURE to the local 2.73 NAND dump' >&2; exit 1; }
+	$(SPL_PYTHON) tests/test_ui_boot.py
 
 # Optional SPL_STOCK points at a private, known factory mtd0 dump for
 # whole-partition identity and simulated erase/program fault injection.
-recovery-test: $(HOST_TESTS) $(R)/test_menu
+recovery-test: $(HOST_TESTS) recovery-ui-test
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
 	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
-	qemu-mipsel-static -cpu P5600 -L $(R)/runtime $(R)/test_menu

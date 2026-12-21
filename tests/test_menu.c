@@ -1,30 +1,37 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Run the real menu, keys, LVGL, FreeType, worker and restart guard with
- * the hardware boundary replaced. Never open a host device or boot slot. */
+/* Exercise the actual display, GPIO startup and LVGL flush. Script only
+ * navigation and storage operations: this also runs on the DISC itself. */
+#define _GNU_SOURCE
+#include "../recovery/platform.c"
+static enum key scripted_poll(void);
+#define platform_poll scripted_poll
 #define main hardware_main
 #include "../recovery/main.c"
 #undef main
+#undef platform_poll
 #include <assert.h>
 #include <setjmp.h>
 #include <string.h>
 
-enum { SIDE = 360 };
-static lv_color_t frame[SIDE][SIDE], tile[SIDE * 30];
+static lv_color_t frame[SIDE][SIDE];
 static enum install_state state;
 static enum boot_image spl;
 static int unsafe, mounted, injected, saved, writes, reviewed, restored, rebooted;
-static const char *keys;
+static const char *sequence;
 static jmp_buf end;
 
-static void paint(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels) {
-    assert(area->x1 >= 0 && area->y1 >= 0 && area->x2 < SIDE && area->y2 < SIDE);
-    for (int y = area->y1; y <= area->y2; ++y)
-        for (int x = area->x1; x <= area->x2; ++x)
+static void snapshot(void) {
+    assert(platform_ready() && !await_frame);
+    assert(mode.bits_per_pixel == 32 && !mode.xoffset && !mode.yoffset);
+    assert(fixed.line_length == sizeof frame[0]);
+    const lv_color_t *pixels = (const lv_color_t *)memory;
+    for (int y = 0; y < SIDE; ++y)
+        for (int x = 0; x < SIDE; ++x)
             frame[SIDE - 1 - y][SIDE - 1 - x] = *pixels++;
-    lv_disp_flush_ready(drv);
 }
 
 static void shot(const char *name) {
+    snapshot();
     char path[80];
     snprintf(path, sizeof path, ".build/recovery/%s.bgra", name);
     FILE *f = fopen(path, "wb");
@@ -37,10 +44,16 @@ static void shot(const char *name) {
     }
 }
 
-int platform_ready(void) { return 1; }
-void platform_release(void) {}
-enum key platform_poll(void) {
-    switch (*keys++) {
+static enum key scripted_poll(void) {
+    assert(platform_poll() != NAV_LOST);
+    if (await_frame) return NAV_NONE;
+    switch (*sequence++) {
+    case 'X': {
+        shot("startup");
+        FILE *f = fopen(".build/recovery/startup.raw", "wb");
+        assert(f && fwrite(memory, sizeof frame, 1, f) == 1 && !fclose(f));
+        break;
+    }
     case 'u': return NAV_PREV;
     case 'd': return NAV_NEXT;
     case 'p': return NAV_SELECT;
@@ -66,10 +79,11 @@ enum key platform_poll(void) {
     case 'W': shot("locked"); break;
     case 'M': {
         lv_color_t row[40][SIDE];
+        snapshot();
         memcpy(row, &frame[150], sizeof row);
         for (int i = 0; i < 10; ++i) { lv_tick_inc(100); lv_timer_handler(); }
-        assert(memcmp(row, &frame[150], sizeof row)); /* actual digest pixels move */
         shot("marquee");
+        assert(memcmp(row, &frame[150], sizeof row)); /* actual digest pixels move */
         break;
     }
     case 0: longjmp(end, 1);
@@ -135,25 +149,17 @@ const char *run_job(struct job *job) {
     return NULL;
 }
 
-static void drive(enum install_state initial, const char *sequence) {
-    keys = sequence;
+static void drive(enum install_state initial, const char *commands) {
+    sequence = commands;
     state = initial;
     rebooted = writes = reviewed = restored = saved = 0;
     if (!setjmp(end)) recovery_menu(NULL);
 }
 
 int main(void) {
-    lv_init();
-    lv_disp_draw_buf_t buf;
-    lv_disp_draw_buf_init(&buf, tile, NULL, SIDE * 30);
-    lv_disp_drv_t drv;
-    lv_disp_drv_init(&drv);
-    drv.hor_res = drv.ver_res = SIDE;
-    drv.draw_buf = &buf;
-    drv.sw_rotate = 1;
-    drv.rotated = LV_DISP_ROT_180;
-    drv.flush_cb = paint;
-    assert(lv_disp_drv_register(&drv) && !view_init());
+    assert(!platform_open() && !view_init() && !platform_open_controls());
+    sequence = "X";
+    if (!setjmp(end)) recovery_menu("Userdata not mounted");
     drive(NO_REQUEST, "HppIMp");
     assert(reviewed == 1 && !writes && !rebooted); /* Cancel by default */
     drive(NO_REQUEST, "ppdp");
@@ -195,6 +201,7 @@ int main(void) {
     unsafe = 1;
     drive(NO_REQUEST, "");
     assert(!writes && !rebooted);
+    platform_close();
     puts("MIPS LVGL: menu, approvals, scrolling digest, rollback, unsafe states and reboot passed");
     return 0;
 }

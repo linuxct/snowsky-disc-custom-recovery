@@ -133,12 +133,18 @@ int main(void) {
     const char *err = device_lock(1);
     if (platform_open() || view_init()) {
         fputs("Cannot initialize DISC recovery display\n", stderr);
-        platform_close();
-        if (!err) device_unlock();
-        return EXIT_FAILURE;
+    } else if (platform_open_controls()) {
+        fputs("Cannot initialize DISC recovery buttons\n", stderr);
+        const struct page locked = {.title = "Recovery locked", .message = "Buttons unavailable",
+            .warning = "No writes allowed", .footer = "Power off to exit", .error = 1};
+        view_show(&locked, 0);
+    } else {
+        for (;;) {
+            recovery_menu(err);
+            err = device_lock(1);
+        }
     }
-    for (;;) {
-        recovery_menu(err);
-        err = device_lock(1);
-    }
+    platform_close();
+    if (!err) device_unlock();
+    return EXIT_FAILURE;
 }
