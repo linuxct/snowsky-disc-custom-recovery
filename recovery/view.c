@@ -131,13 +131,28 @@ static void icon(lv_event_t *event) {
         STROKE(-8, 0, -3, 5);
         STROKE(-3, 5, 8, -6);
         break;
-    case BACKUP_ICON:
+    case INSTALL_ICON: case BACKUP_ICON: {
+        int to = index == BACKUP_ICON ? -8 : 3;
         STROKE(0, -8, 0, 3);
-        STROKE(-4, -2, 0, -8);
-        STROKE(4, -2, 0, -8);
+        STROKE(-4, -2, 0, to);
+        STROKE(4, -2, 0, to);
         STROKE(-8, 4, -8, 8);
         STROKE(-8, 8, 8, 8);
         STROKE(8, 8, 8, 4);
+        break;
+    }
+    case RESTORE_ICON:
+        lv_draw_arc(ctx, &arc, &center, 9, 215, 515);
+        STROKE(-8, -8, -8, -3);
+        STROKE(-8, -3, -3, -3);
+        STROKE(0, -4, 0, 0);
+        STROKE(0, 0, 3, 2);
+        break;
+    case SPL_ICON:
+        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
+        STROKE(-2, -4, -2, 4);
+        STROKE(-2, 4, 4, 0);
+        STROKE(-2, -4, 4, 0);
         break;
     case ADVANCED_ICON:
         for (int i = -1; i <= 1; ++i) {
@@ -361,7 +376,7 @@ void view_show(const struct page *p, int focus) {
         lv_obj_t *row = menu_row(i, y, width, buttons ? 37 : step - 1, i == focus, buttons);
         enum type type = i == focus ? SELECTED : ITEM;
         int glyph = p->icon[i];
-        if (p->live_status && i == 3) type = i == focus ? EMPHASIS : BODY;
+        if (p->live_status && glyph == SPL_ICON) type = i == focus ? EMPHASIS : BODY;
         int pad = glyph && !p->live_status ? 28 : 0;
         lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24 - pad, type,
                                   i == focus ? AMBER : WHITE, p->row[i], 1, i == focus);

@@ -259,7 +259,7 @@ void recovery_menu(const char *lock_error) {
         }
         const struct page home = {.title = "Disc Recovery", .live_status = 1, .count = 6,
             .row = {"Install", "Backup", "Restore", "Install Custom SPL", "Advanced", "Reboot"},
-            .icon = {CHECK_ICON, BACKUP_ICON, CHECK_ICON, CHECK_ICON, ADVANCED_ICON, REBOOT_ICON}};
+            .icon = {INSTALL_ICON, BACKUP_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, REBOOT_ICON}};
         focus = choose(&home, focus);
         const char *err = NULL;
         switch (focus) {
