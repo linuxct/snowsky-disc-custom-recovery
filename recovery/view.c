@@ -90,7 +90,7 @@ int view_tapped(void) {
     return row;
 }
 
-enum { SELECT_KEY = REBOOT_ICON + 1, FOLDER_ICON, FILE_ICON, UP_ICON };
+enum { SELECT_KEY = ROW_ICON_COUNT, FOLDER_ICON, FILE_ICON, UP_ICON };
 
 /* Native LVGL strokes stay antialiased at the panel's actual pixel grid. */
 static void icon(lv_event_t *event) {
@@ -174,6 +174,28 @@ static void icon(lv_event_t *event) {
         lv_draw_arc(ctx, &arc, &center, 9, 305, 595);
         STROKE(0, -9, 0, -1);
         break;
+    case SD_CARD_ICON:
+        STROKE(-7, -3, -2, -8);
+        STROKE(-2, -8, 7, -8);
+        STROKE(7, -8, 7, 8);
+        STROKE(7, 8, -7, 8);
+        STROKE(-7, 8, -7, -3);
+        STROKE(0, -4, 0, -1);
+        STROKE(3, -4, 3, -1);
+        break;
+    case EJECT_ICON:
+        STROKE(-8, 2, 0, -7);
+        STROKE(0, -7, 8, 2);
+        STROKE(-8, 2, 8, 2);
+        STROKE(-8, 7, 8, 7);
+        break;
+    case INFO_ICON:
+        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
+        STROKE(0, -5, 0, -4);
+        STROKE(-2, -1, 0, -1);
+        STROKE(0, -1, 0, 5);
+        STROKE(-2, 5, 2, 5);
+        break;
     case FOLDER_ICON: case UP_ICON:
         STROKE(-9, -7, -3, -7);
         STROKE(-3, -7, 0, -4);
@@ -187,7 +209,7 @@ static void icon(lv_event_t *event) {
             STROKE(3, 2, 0, -1);
         }
         break;
-    case FILE_ICON:
+    case LOG_ICON: case FILE_ICON:
         STROKE(-6, -8, 2, -8);
         STROKE(2, -8, 7, -3);
         STROKE(2, -8, 2, -3);
@@ -195,6 +217,10 @@ static void icon(lv_event_t *event) {
         STROKE(7, -3, 7, 8);
         STROKE(7, 8, -6, 8);
         STROKE(-6, 8, -6, -8);
+        if (index == LOG_ICON) {
+            STROKE(-2, 0, 3, 0);
+            STROKE(-2, 4, 2, 4);
+        }
         break;
     case SELECT_KEY: /* Physical select button, independent of font coverage. */
         x = (bounds.x1 + bounds.x2) / 2;
@@ -204,7 +230,7 @@ static void icon(lv_event_t *event) {
         STROKE(5, 0, -3, -5);
         break;
     }
-    if (selected && !list) {
+    if (selected && !list && index != BACK_ICON) {
         x = 290;
         STROKE(-2, -4, 2, 0);
         STROKE(2, 0, -2, 4);
@@ -373,20 +399,21 @@ void view_show(const struct page *p, int focus) {
     /* Fixed chord-safe centres. Leave the bezel clear even when the sixth
      * item is highlighted or a long filename scrolls. */
     int buttons = p->confirm || p->digest;
+    int column = p->live_status || p->icon_column;
     int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : buttons ? 44 : 42;
     int middle = p->digest ? 251 : (p->detail || long_warning) ? 231 + inset : p->warning ? 208 : 195;
     int first = middle - (p->count - 1) * step / 2;
     for (int i = 0; i < p->count; ++i) {
         int y = first + i * step;
-        int width = buttons ? 244 : p->live_status ? 266 : y > 265 || y < 112 ? 240 : 262;
+        int width = buttons ? 244 : column ? 266 : y > 265 || y < 112 ? 240 : 262;
         lv_obj_t *row = menu_row(i, y, width, buttons ? 37 : step - 1, i == focus, buttons);
         enum type type = i == focus ? SELECTED : ITEM;
         int glyph = p->icon[i];
-        if (p->live_status && glyph == SPL_ICON) type = i == focus ? EMPHASIS : BODY;
-        int pad = glyph && !p->live_status ? 28 : 0;
-        lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24 - pad, type,
+        if (column && glyph == SPL_ICON) type = i == focus ? EMPHASIS : BODY;
+        int pad = glyph && !column ? 28 : 0;
+        lv_obj_t *text = text_box(y, column ? 195 : width - 24 - pad, type,
                                   i == focus ? AMBER : WHITE, p->row[i], 1, i == focus);
-        if (p->live_status) {
+        if (column) {
             lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
             lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
             lv_obj_set_x(text, 7);

@@ -185,9 +185,9 @@ static void change_boot(int recovery) {
 }
 
 static void advanced(void) {
-    const struct page p = {.title = "Advanced", .row = {"View log", "Mount SD", "Eject SD",
-                           "Restore stock SPL", "About", "Back"},
-                           .icon = {[3] = CHECK_ICON, [5] = BACK_ICON}, .count = 6};
+    const struct page p = {.title = "Advanced", .icon_column = 1, .count = 6,
+        .row = {"View log", "Mount SD", "Eject SD", "Restore stock SPL", "About", "Back"},
+        .icon = {LOG_ICON, SD_CARD_ICON, EJECT_ICON, RESTORE_ICON, INFO_ICON, BACK_ICON}};
     int item = choose(&p, 0);
     while (item == 4) {
         const struct page about = {

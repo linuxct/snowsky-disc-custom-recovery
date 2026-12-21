@@ -7,7 +7,8 @@
 #define ROWS 6
 enum row_icon {
     NO_ICON, BACK_ICON, CANCEL_ICON, CHECK_ICON, BACKUP_ICON,
-    INSTALL_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, RESTART_ICON, REBOOT_ICON
+    INSTALL_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, RESTART_ICON, REBOOT_ICON,
+    LOG_ICON, SD_CARD_ICON, EJECT_ICON, INFO_ICON, ROW_ICON_COUNT
 };
 
 struct page {
@@ -18,7 +19,7 @@ struct page {
     const struct listing *files;
     const char *const *log;
     int restore;
-    int count, error, confirm, live_status;
+    int count, error, confirm, live_status, icon_column;
 };
 
 enum operation {

@@ -252,8 +252,11 @@ static void review_menus(void) {
     unsafe = 0;
     spl = BOOT_STOCK;
     screen("advanced", NO_REQUEST, "uup");
+    screen("advanced-mount", NO_REQUEST, "uupd");
+    screen("advanced-eject", NO_REQUEST, "uupdd");
     screen("advanced-restore", NO_REQUEST, "uupddd");
     screen("advanced-about", NO_REQUEST, "uupuu");
+    screen("advanced-back", NO_REQUEST, "uupu");
     screen("about", NO_REQUEST, "uupuup");
     screen("reboot", NO_REQUEST, "up");
     screen("reboot-recovery", NO_REQUEST, "upd");

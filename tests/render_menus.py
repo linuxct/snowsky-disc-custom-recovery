@@ -7,8 +7,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 ROWS = [
-    ('Navigation', ['home', 'no-sd', 'unmounted', 'unknown-charge', 'custom-spl']),
-    ('Advanced', ['advanced', 'advanced-about', 'about']),
+    ('Navigation', ['home', 'no-sd', 'unmounted', 'unknown-charge', 'custom-spl', 'about']),
+    ('Advanced', ['advanced', 'advanced-mount', 'advanced-eject', 'advanced-restore', 'advanced-about', 'advanced-back']),
     ('SD explorer', ['images-first', 'images-middle', 'images-tail', 'images-last', 'images-wrap', 'backup-folders']),
     ('Folders', ['nested', 'folder-up', 'empty-folder', 'folder-return', 'nested-backup']),
     ('Choose an image', ['images', 'no-images', 'no-backups', 'check-failed']),
@@ -17,7 +17,7 @@ ROWS = [
     ('Restore MainOS', ['backups', 'backups-next', 'restore', 'restore-action', 'Restoring', 'Restored']),
     ('Custom SPL', ['Checking SPL', 'spl-info', 'spl-continue', 'custom-present']),
     ('Install Custom SPL', ['spl', 'spl-action', 'Writing SPL', 'spl-installed']),
-    ('Restore stock SPL', ['advanced-restore', 'stock-prompt', 'stock-action', 'stock-restored', 'stock-present', 'spl-failed']),
+    ('Restore stock SPL', ['stock-prompt', 'stock-action', 'stock-restored', 'stock-present', 'spl-failed']),
     ('Stopped before erase', ['install-stopped', 'untouched', 'boot-mainos', 'cancel-prompt', 'cancel-action']),
     ('MainOS incomplete', ['interrupted', 'failed', 'keep-sd', 'choose-image', 'failed-restore']),
     ('Previous MainOS', ['rollback', 'rollback-action', 'no-rollback']),
