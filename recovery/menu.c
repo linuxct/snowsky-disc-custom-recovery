@@ -186,10 +186,21 @@ static void change_boot(int recovery) {
 
 static void advanced(void) {
     const struct page p = {.title = "Advanced", .row = {"View log", "Mount SD", "Eject SD",
-                           "Restore stock SPL", "Back"},
-                           .icon = {[3] = CHECK_ICON, [4] = BACK_ICON}, .count = 5};
+                           "Restore stock SPL", "About", "Back"},
+                           .icon = {[3] = CHECK_ICON, [5] = BACK_ICON}, .count = 6};
+    int item = choose(&p, 0);
+    while (item == 4) {
+        const struct page about = {
+            .title = "About SDCR", .message = "Snowsky Disc Custom Recovery",
+            .detail = "Install firmware, back up or\nrestore MainOS, and manage\nthe bootloader.",
+            .footer = "Made by linuxct",
+            .row = {"Back"}, .icon = {BACK_ICON}, .count = 1
+        };
+        choose(&about, 0);
+        item = choose(&p, item);
+    }
     const char *err;
-    switch (choose(&p, 0)) {
+    switch (item) {
     case 0: show_log(); break;
     case 1:
         err = mount_card();

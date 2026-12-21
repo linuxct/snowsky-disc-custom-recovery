@@ -7,7 +7,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 ROWS = [
-    ('Navigation', ['home', 'no-sd', 'unmounted', 'unknown-charge', 'custom-spl', 'advanced']),
+    ('Navigation', ['home', 'no-sd', 'unmounted', 'unknown-charge', 'custom-spl']),
+    ('Advanced', ['advanced', 'advanced-about', 'about']),
     ('SD explorer', ['images-first', 'images-middle', 'images-tail', 'images-last', 'images-wrap', 'backup-folders']),
     ('Folders', ['nested', 'folder-up', 'empty-folder', 'folder-return', 'nested-backup']),
     ('Choose an image', ['images', 'no-images', 'no-backups', 'check-failed']),

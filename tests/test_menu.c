@@ -253,6 +253,8 @@ static void review_menus(void) {
     spl = BOOT_STOCK;
     screen("advanced", NO_REQUEST, "uup");
     screen("advanced-restore", NO_REQUEST, "uupddd");
+    screen("advanced-about", NO_REQUEST, "uupuu");
+    screen("about", NO_REQUEST, "uupuup");
     screen("reboot", NO_REQUEST, "up");
     screen("reboot-recovery", NO_REQUEST, "upd");
     screen("images", NO_REQUEST, "p");
@@ -369,6 +371,9 @@ int main(int argc, char **argv) {
     assert(restored && rebooted);
     drive(NO_REQUEST, "uuppL");
     assert(!writes && !rebooted);
+    /* About -> Back restores the same Advanced selection, not the home screen. */
+    drive(NO_REQUEST, "uupuu[pp]pTpdp");
+    assert(!writes && !rebooted && !saved && !reviewed);
     spl = BOOT_STOCK;
     drive(NO_REQUEST, "dddpp"); /* Cancel the explanation. */
     assert(!writes && spl == BOOT_STOCK);

@@ -329,9 +329,14 @@ void view_show(const struct page *p, int focus) {
         lv_refr_now(NULL);
         return;
     }
-    label(45, 208, TITLE, p->error ? RED : GREEN, p->title);
+    const char *line2 = p->warning ? strchr(p->warning, '\n') : NULL;
+    int long_warning = line2 && strchr(line2 + 1, '\n');
+    /* Keep the three-line consent panel clear of the upper bezel.
+     * The key legend stays in its usual position. */
+    int inset = long_warning ? 12 : 0;
+    label(45 + inset, 208, TITLE, p->error ? RED : GREEN, p->title);
     if (p->message) {
-        int multiline = p->count == 1 && !p->warning && !p->digest;
+        int multiline = p->count == 1 && !p->detail && !p->warning && !p->digest;
         /* At y=74 the round panel has room for 266 px. Keep long live
          * statuses and failure reasons legible without scrolling them. */
         enum type face = BODY;
@@ -344,14 +349,15 @@ void view_show(const struct page *p, int focus) {
         if (!multiline && lv_txt_get_width(message, strlen(message),
                                            fonts[BODY].font, 0, LV_TEXT_FLAG_NONE) > 266)
             face = SMALL;
-        text_box(multiline ? 110 : 74, 266, face, p->error ? WHITE : MUTED,
+        text_box(multiline ? 110 : 74 + inset, 266, face, p->error ? WHITE : MUTED,
                  message, multiline ? 3 : 1, 0);
     }
     if (p->detail) text_box(134, 290, BODY, WHITE, p->detail, 3, 0);
-    if (p->warning) {
-        int two_lines = strchr(p->warning, '\n') != NULL;
-        int y = two_lines ? 120 : p->digest ? 98 : 104;
-        text_box(y, 286, BODY, AMBER, p->warning, two_lines ? 2 : 1, 0);
+    if (long_warning) {
+        text_box(134 + inset, 290, BODY, AMBER, p->warning, 3, 0);
+    } else if (p->warning) {
+        int y = line2 ? 120 : p->digest ? 98 : 104;
+        text_box(y, 286, BODY, AMBER, p->warning, line2 ? 2 : 1, 0);
     }
     if (p->digest) {
         /* All 64 hex digits remain visible even while Cancel has focus. */
@@ -368,7 +374,7 @@ void view_show(const struct page *p, int focus) {
      * item is highlighted or a long filename scrolls. */
     int buttons = p->confirm || p->digest;
     int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : buttons ? 44 : 42;
-    int middle = p->digest ? 251 : p->detail ? 231 : p->warning ? 208 : 195;
+    int middle = p->digest ? 251 : (p->detail || long_warning) ? 231 + inset : p->warning ? 208 : 195;
     int first = middle - (p->count - 1) * step / 2;
     for (int i = 0; i < p->count; ++i) {
         int y = first + i * step;
