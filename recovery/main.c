@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/reboot.h>
+#include <time.h>
+#include <unistd.h>
+#include <lvgl/lvgl.h>
+#include "device.h"
+#include "platform.h"
+#include "storage.h"
+
+static uint32_t milliseconds(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)ts.tv_sec * 1000u + ts.tv_nsec / 1000000;
+}
+
+static void tick(void) {
+    static uint32_t last;
+    uint32_t now = milliseconds();
+    if (last) lv_tick_inc(now - last);
+    last = now;
+    lv_timer_handler();
+    usleep(10000);
+}
+
+int choose(const struct page *page, int focus) {
+    char status[64];
+    struct page current = *page;
+    uint32_t updated = milliseconds();
+    if (page->live_status) {
+        status_line(status);
+        current.message = status;
+    }
+    view_show(&current, focus);
+    platform_release();
+    for (;;) {
+        tick();
+        enum key key = platform_poll();
+        if (key == NAV_LOST || !platform_ready()) {
+            fputs("Recovery controls unavailable; stopping\n", stderr);
+            eject_card();
+            exit(EXIT_FAILURE);
+        }
+        if (page->live_status && milliseconds() - updated > 5000) {
+            char next[64];
+            status_line(next);
+            if (strcmp(status, next)) {
+                strcpy(status, next);
+                view_show(&current, focus);
+            }
+            updated = milliseconds();
+        }
+        if (page->confirm && milliseconds() - updated >= 45000) return 0;
+        int tap = view_tapped();
+        if (tap >= 0 && tap < page->count) {
+            /* Tapping a destructive choice can focus it, never approve it.
+             * Require release and a separate PLAY press on that exact row. */
+            if (!page->confirm || !tap) return tap;
+            focus = tap;
+            platform_release();
+        } else if (key == NAV_SELECT) return focus;
+        else if (key == NAV_NEXT) focus = (focus + 1) % page->count;
+        else if (key == NAV_PREV) focus = (focus + page->count - 1) % page->count;
+        else continue;
+        view_show(&current, focus);
+    }
+}
+
+struct work {
+    struct job *job;
+    const char *error;
+};
+
+static void *run(void *arg) {
+    struct work *work = arg;
+    work->error = run_job(work->job);
+    return NULL;
+}
+
+/* The only thread that touches LVGL stays responsive during blocking MTD
+ * calls. The worker inherits device_lock's blocked signals; no cancellation,
+ * no overlapping card access, and no UI events accepted until it joins. */
+const char *perform(struct job *job, const char *title) {
+    const char *activity = "Verifying storage";
+    switch (job->op) {
+    case AUTO: case APPLY: case RETRY: activity = "Checking and writing MainOS"; break;
+    case SAVE: activity = "Saving MainOS to SD"; break;
+    case CHECK_SPL: case CHANGE_SPL: activity = "Verifying bootloader"; break;
+    case REVIEW: activity = "Reading SHA-256"; break;
+    case BOOT_MAIN: case BOOT_RECOVERY: activity = "Checking boot selection"; break;
+    }
+    view_busy(title, activity);
+    if (!platform_ready()) return "Display unavailable";
+    const char *err = "Watchdog unavailable";
+    if (!system("/usr/bin/cmd_watchdog start 60000") && !system("/usr/bin/cmd_watchdog feed")) {
+        struct work work = {.job = job};
+        pthread_t thread;
+        err = "Cannot start operation";
+        if (!pthread_create(&thread, NULL, run, &work)) {
+            uint32_t fed = milliseconds();
+            int result;
+            while ((result = pthread_tryjoin_np(thread, NULL)) == EBUSY) {
+                tick();
+                if (milliseconds() - fed >= 4000) {
+                    if (system("/usr/bin/cmd_watchdog feed")) fputs("Watchdog feed failed\n", stdout);
+                    fed = milliseconds();
+                }
+            }
+            if (result) abort(); /* Never resume the menu with a live writer. */
+            err = work.error;
+        }
+    }
+    if (system("/usr/bin/cmd_watchdog stop")) fputs("Cannot stop watchdog\n", stderr);
+    return err;
+}
+
+const char *restart(const char *title, int recovery) {
+    if (spl_unsafe() || (!recovery && install_state() != NO_REQUEST)) return "Unsafe boot target";
+    const char *err = eject_card();
+    if (err) return err;
+    view_busy(title, recovery ? "Booting Recovery" : "Booting MainOS");
+    sync();
+    sleep(1);
+    reboot(RB_AUTOBOOT);
+    return "System reboot failed";
+}
+
+int main(void) {
+    const char *err = device_lock(1);
+    if (platform_open() || view_init()) {
+        fputs("Cannot initialize DISC recovery display\n", stderr);
+        platform_close();
+        if (!err) device_unlock();
+        return EXIT_FAILURE;
+    }
+    for (;;) {
+        recovery_menu(err);
+        err = device_lock(1);
+    }
+}

@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$1" = start ] || exit 0
+# A missing request, crash or failed check must never launch the OTA updater.
+exec /usr/bin/recovery-ui

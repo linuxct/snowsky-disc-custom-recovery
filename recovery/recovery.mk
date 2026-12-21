@@ -1,0 +1,97 @@
+# Recovery v18 uses the Ingenic O32/FP64 NaN2008 ABI. Rebuild FiiO's LVGL
+# and FreeType sources for that ABI rather than mixing prebuilt SDK objects.
+R := .build/recovery
+ENG := .build/engine
+SDK := .build/fiio-sdk/third_party
+DRIVERS := $(SDK)/lv_drivers
+STOCK ?= .build/stock-recovery.squashfs
+RECOVERY := recovery/recovery-rootfs.squashfs
+ABI := -EL -march=mips32r2 -mabi=32 -mhard-float -mfp64 -mnan=2008
+RFLAGS := -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Os -ffunction-sections -fdata-sections -Irecovery -I$(ENG) -I$(R)
+UIFLAGS := -I$(SDK)/lvgl/include -I$(SDK)/lvgl/include/lvgl/src -I$(SDK)/freetype/include/freetype2 \
+           -I$(DRIVERS) -I$(DRIVERS)/display -I$(DRIVERS)/indev -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
+           -DMAKE_SCREEN_RESOLUTION=2 -DMAKE_FBIO_WAITFORVSYNC -DLV_MAKE_BY_MIPS
+RLIBS := $(R)/liblvgl.a $(R)/ft/libfreetype.a
+RLINK := -pthread -Wl,--gc-sections,-rpath-link,$(R)/runtime/lib -L$(R)/runtime/usr/lib -l:libcrypto.so.1.1 -lm -ldl
+ENGINE_SRC := $(ENG)/nand.c $(ENG)/gpio.c $(ENG)/squash.c
+RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c
+RHEAD := $(wildcard recovery/*.h) $(R)/play.h recovery/recovery.mk
+HOSTCC ?= cc
+
+.PHONY: recovery recovery-test
+recovery: $(RECOVERY) $(R)/disc-install-recovery
+
+$(R)/inputs: recovery/inputs.sh
+	bash $<
+	touch $@
+
+$(R)/play.h: $(SPL_DIR)/factory-play.bin spl/factory.py recovery/selector.py
+	mkdir -p $(@D)
+	PYTHONPATH=. python3 recovery/selector.py > $@
+
+$(R)/liblvgl.a: $(R)/inputs recovery/recovery.mk
+	+$(MAKE) -s -C $(SDK)/lvgl CC="$(abspath $(shell command -v $(CC)))" AR="$(abspath $(shell command -v $(CROSS)ar))" \
+		CFLAGS='$(ABI) -Os -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE' \
+		OBJ_DIR=$(abspath $(R)/lvobj) OUT=$(abspath $@)
+
+$(R)/ft/libfreetype.a: $(R)/inputs recovery/recovery.mk
+	cmake -S $(SDK)/freetype/source -B $(R)/ft -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_C_COMPILER="$(abspath $(shell command -v $(CC)))" -DCMAKE_C_FLAGS='$(ABI)' \
+		-DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=OFF $(addprefix -DCMAKE_DISABLE_FIND_PACKAGE_,PNG=TRUE ZLIB=TRUE HarfBuzz=TRUE BZip2=TRUE BrotliDec=TRUE)
+	+$(MAKE) -s -C $(R)/ft freetype
+
+$(R)/runtime/.ready: $(STOCK) recovery/recovery.mk
+	echo '73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780  $(STOCK)' | sha256sum -c -
+	mkdir -p $(@D)
+	unsquashfs -no-progress -f -d $(@D) $< lib usr/lib/libcrypto.so.1.1 >/dev/null
+	touch $@
+
+$(R)/evdev.o: $(R)/inputs recovery/recovery.mk
+	$(CC) $(ABI) $(UIFLAGS) -Os -c $(DRIVERS)/indev/evdev.c -o $@
+
+$(R)/recovery-ui: $(RSRC) $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
+	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s $(RSRC) $(ENGINE_SRC) $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
+
+$(RECOVERY): $(R)/recovery-ui recovery/S98FIIO_recovery recovery/package.sh
+	bash recovery/package.sh $(STOCK) $@
+
+$(R)/package.h: $(RECOVERY)
+	digest=$$(sha256sum $<) && printf '#define PACKAGE_SHA "%s"\n' "$${digest%% *}" > $@
+
+$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h $(R)/package.h $(R)/inputs recovery/recovery.mk
+	$(CC) $(ABI) $(RFLAGS) -s $< $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
+
+HOST_TESTS := $(addprefix $(R)/test_,input actions storage linux_spl slot nand power image)
+HOSTLINK := -Wl,--gc-sections -lcrypto
+
+$(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $(UIFLAGS) $< $(HOSTLINK) -o $@
+
+$(R)/test_actions: tests/test_actions.c recovery/actions.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_storage: tests/test_storage.c recovery/storage.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(HOSTLINK) -o $@
+
+$(R)/test_slot: tests/test_slot.c recovery/slot.h $(R)/inputs recovery/recovery.mk
+	$(HOSTCC) $(RFLAGS) $< $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_nand: $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $(ENG)/tests/test_nand.c $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_power $(R)/test_image: $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $(ENG)/tests/$(@F).c $(HOSTLINK) -o $@
+
+$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready
+	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -DFONT_DIR='"$(R)/nunito"' -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep \
+		$< recovery/menu.c recovery/view.c $(ENG)/squash.c $(RLIBS) $(RLINK) -o $@
+
+# Optional SPL_STOCK points at a private, known factory mtd0 dump for
+# whole-partition identity and simulated erase/program fault injection.
+recovery-test: $(HOST_TESTS) $(R)/test_menu
+	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
+	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
+	qemu-mipsel-static -cpu P5600 -L $(R)/runtime $(R)/test_menu

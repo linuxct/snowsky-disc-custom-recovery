@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#ifndef DISC_MENU_H
+#define DISC_MENU_H
+
+#include "actions.h"
+
+#define KEYS "Vol + / −    ·    Play"
+#define ROWS 6
+struct page {
+    const char *title, *message, *warning, *digest, *footer;
+    const char *row[ROWS];
+    int count, error, confirm, live_status;
+};
+
+enum operation {
+    AUTO, RETRY, SAVE, REVIEW, APPLY, CHECK_SPL, CHANGE_SPL, BOOT_MAIN, BOOT_RECOVERY
+};
+struct job {
+    enum operation op;
+    const char *file;
+    int restore;
+    unsigned char sha[SHA_LEN];
+    enum boot_image installed;
+};
+
+/* The menu owns strings and results until each call returns. */
+int choose(const struct page *page, int focus);
+const char *perform(struct job *job, const char *title);
+const char *restart(const char *title, int recovery);
+void recovery_menu(const char *lock_error);
+int view_init(void);
+void view_show(const struct page *page, int focus);
+void view_busy(const char *title, const char *message);
+int view_tapped(void);
+
+#endif

@@ -1,0 +1,272 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+#include <errno.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "lvgl/lvgl.h"
+#include "evdev.h"
+#include "gpio.h"
+#include "platform.h"
+
+enum { SIDE = 360, PRESS_MS = 30, RELEASE_MS = 60 };
+_Static_assert(sizeof(lv_color_t) == 4, "DISC requires the SDK's 32-bit LVGL configuration");
+static int fb = -1, keys = -1;
+static struct fb_fix_screeninfo fixed;
+static struct fb_var_screeninfo mode;
+static unsigned char *memory = MAP_FAILED;
+static lv_disp_t *display;
+static lv_indev_t *touch;
+static bool ready, await_frame;
+
+/* The recovery kernel need not support two pages or WAITFORVSYNC. Use only
+ * the visible rectangle, including its actual offset and scanline padding. */
+static bool valid_layout(const struct fb_var_screeninfo *v, const struct fb_fix_screeninfo *f) {
+    unsigned bytes = v->bits_per_pixel / 8;
+    if (v->bits_per_pixel != 32 && v->bits_per_pixel != 16) return false;
+    if (v->xres != SIDE || v->yres != SIDE ||
+        v->xres_virtual < SIDE || v->xoffset > v->xres_virtual - SIDE ||
+        v->yres_virtual < SIDE || v->yoffset > v->yres_virtual - SIDE ||
+        f->line_length % bytes || f->line_length / bytes < SIDE ||
+        v->xoffset > f->line_length / bytes - SIDE ||
+        f->smem_len / f->line_length < SIDE ||
+        v->yoffset > f->smem_len / f->line_length - SIDE) return false;
+    if (v->red.msb_right || v->green.msb_right || v->blue.msb_right || v->blue.offset) return false;
+    if (bytes == 2)
+        return v->red.offset == 11 && v->green.offset == 5 && v->red.length == 5 &&
+               v->green.length == 6 && v->blue.length == 5 && !v->transp.length;
+    return v->red.offset == 16 && v->green.offset == 8 && v->red.length == 8 &&
+           v->green.length == 8 && v->blue.length == 8 &&
+           (!v->transp.length || (v->transp.offset == 24 && v->transp.length == 8));
+}
+
+static void flush(lv_disp_drv_t *drv, const lv_area_t *area, lv_color_t *pixels) {
+    if (area->x1 < 0 || area->y1 < 0 || area->x2 >= SIDE || area->y2 >= SIDE ||
+        area->x1 > area->x2 || area->y1 > area->y2) ready = false;
+    if (ready) {
+        unsigned width = area->x2 - area->x1 + 1;
+        unsigned left = (mode.xoffset + area->x1) * (mode.bits_per_pixel / 8);
+        for (int y = area->y1; y <= area->y2; ++y) {
+            unsigned char *dst = memory + (mode.yoffset + y) * fixed.line_length + left;
+            if (mode.bits_per_pixel == 32) memcpy(dst, pixels, width * sizeof *pixels);
+            else for (unsigned x = 0; x < width; ++x) ((uint16_t *)dst)[x] = lv_color_to16(pixels[x]);
+            pixels += width;
+        }
+        /* As in v18 cmd_fb display, submit the page only once per frame. */
+        if (lv_disp_flush_is_last(drv)) {
+            if (ioctl(fb, FBIOPAN_DISPLAY, &mode)) ready = false;
+            else if (await_frame) {
+                await_frame = false;
+                lv_indev_wait_release(touch);
+            }
+        }
+    }
+    lv_disp_flush_ready(drv);
+}
+
+static void read_touch(lv_indev_drv_t *drv, lv_indev_data_t *data) {
+    data->continue_reading = evdev_read(drv, data);
+    if (!ready || await_frame) lv_indev_wait_release(touch);
+}
+
+/* DISC GPB13/14/15, active low. Never repurpose pins owned by a driver. */
+#define GPIO "/sys/class/gpio/"
+static struct {
+    const char *pin;
+    int code;
+    enum key action;
+    int fd;
+} buttons[] = {
+    { "45", 251, NAV_PREV, -1 },
+    { "46", 252, NAV_NEXT, -1 },
+    { "47", 250, NAV_SELECT, -1 },
+};
+enum { BUTTONS = sizeof buttons / sizeof *buttons, BLOCKED = 1 << BUTTONS };
+
+static int open_button(const char *pin) {
+    if (gpio_write(GPIO "export", pin)) return -1;
+    char path[64];
+    snprintf(path, sizeof path, GPIO "gpio%s/direction", pin);
+    if (!gpio_write(path, "in")) {
+        snprintf(path, sizeof path, GPIO "gpio%s/value", pin);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) return fd;
+    }
+    gpio_write(GPIO "unexport", pin);
+    return -1;
+}
+
+static int read_buttons(void) {
+    int mask = 0;
+    for (int i = 0; i < BUTTONS; ++i) {
+        char level;
+        if (pread(buttons[i].fd, &level, 1, 0) != 1 || (level != '0' && level != '1')) return -1;
+        if (level == '0') mask |= 1 << i;
+    }
+    return mask;
+}
+
+/* x2000_key can deliver both halves of a short press at release. Only its
+ * three short codes are edges; never fold repeats or gestures into PLAY. */
+static int event_mask(const struct input_event *events, size_t count) {
+    int press = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const struct input_event *e = &events[i];
+        if (e->type == EV_SYN && e->code == SYN_DROPPED) return BLOCKED;
+        if (e->type != EV_KEY) continue;
+        if (e->value == 1 && !press) press = e->code;
+        else if (e->value != 0 || e->code != press) return BLOCKED;
+    }
+    for (int i = 0; i < BUTTONS; ++i) if (buttons[i].code == press) return 1 << i;
+    return BLOCKED;
+}
+
+static int read_keys(bool armed) {
+    struct input_event events[32];
+    ssize_t n = read(keys, events, sizeof events);
+    if (n == (ssize_t)sizeof events) return BLOCKED; /* backlog: drain before rearming */
+    if (n > 0 && n % sizeof *events == 0) return event_mask(events, n / sizeof *events);
+    if (n < 0 && errno == EINTR) return BLOCKED;
+    if (n >= 0 || errno != EAGAIN) return -1;
+    if (armed) return 0;
+    /* An empty queue isn't proof of release, especially at cold boot. */
+    unsigned char down[KEY_MAX / 8 + 1] = {0};
+    if (ioctl(keys, EVIOCGKEY(sizeof down), down) < 0) return -1;
+    for (size_t i = 0; i < sizeof down; ++i) if (down[i]) return BLOCKED;
+    return 0;
+}
+
+struct gate { int sample; uint32_t since; bool armed; };
+static struct gate gate;
+
+static enum key edge(struct gate *g, int sample, uint32_t now, bool event) {
+    if (sample < 0) return NAV_LOST;
+    if (sample != g->sample) {
+        if ((sample & (sample - 1)) || (sample && g->sample)) g->armed = false; /* chord or rollover */
+        g->sample = sample;
+        g->since = now;
+    }
+    if (!sample) {
+        if (now - g->since >= RELEASE_MS) g->armed = true;
+    } else if (g->armed && (event || now - g->since >= PRESS_MS)) {
+        g->armed = false;
+        for (int i = 0; i < BUTTONS; ++i) if (sample == (1 << i)) return buttons[i].action;
+    }
+    return NAV_NONE;
+}
+
+static void open_inputs(void) {
+    glob_t paths = {0};
+    bool pointer = false;
+    if (!glob("/dev/input/event*", 0, NULL, &paths)) {
+        for (size_t i = 0; i < paths.gl_pathc; ++i) {
+            const char *path = paths.gl_pathv[i];
+            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) continue;
+            char name[64] = {0};
+            if (ioctl(fd, EVIOCGNAME(sizeof name - 1), name) > 0) {
+                if (keys < 0 && !strcmp(name, "x2000_key")) {
+                    keys = fd;
+                    continue;
+                }
+                if (!pointer && !strcmp(name, "cst816t")) pointer = evdev_set_file(path);
+            }
+            close(fd);
+        }
+    }
+    globfree(&paths);
+    if (pointer) {
+        static lv_indev_drv_t drv;
+        lv_indev_drv_init(&drv);
+        drv.type = LV_INDEV_TYPE_POINTER;
+        drv.read_cb = read_touch;
+        touch = lv_indev_drv_register(&drv);
+    }
+}
+
+int platform_open(void) {
+    fb = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+    if (fb < 0 || ioctl(fb, FBIOBLANK, FB_BLANK_UNBLANK) ||
+        ioctl(fb, FBIOGET_FSCREENINFO, &fixed) || ioctl(fb, FBIOGET_VSCREENINFO, &mode) ||
+        !valid_layout(&mode, &fixed)) goto fail;
+    memory = mmap(NULL, fixed.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb, 0);
+    if (memory == MAP_FAILED || gpio_write("/sys/class/backlight/backlight/brightness", "25")) goto fail;
+
+    lv_init();
+    static lv_color_t pixels[SIDE * 30];
+    static lv_disp_draw_buf_t buffer;
+    static lv_disp_drv_t drv;
+    lv_disp_draw_buf_init(&buffer, pixels, NULL, SIDE * 30);
+    lv_disp_drv_init(&drv);
+    drv.draw_buf = &buffer;
+    drv.hor_res = drv.ver_res = SIDE;
+    drv.flush_cb = flush;
+    drv.rotated = LV_DISP_ROT_180; /* LVGL also transforms pointer coordinates */
+    drv.sw_rotate = 1;
+    display = lv_disp_drv_register(&drv);
+    if (!display) goto fail;
+    open_inputs();
+    if (keys < 0) {
+        for (int i = 0; i < BUTTONS; ++i) {
+            buttons[i].fd = open_button(buttons[i].pin);
+            if (buttons[i].fd < 0) goto fail;
+        }
+    }
+    ready = true;
+    platform_release();
+    return 0;
+fail:
+    platform_close();
+    return -1;
+}
+
+void platform_release(void) {
+    gate = (struct gate){ .sample = BLOCKED };
+    if (touch) {
+        lv_indev_reset(touch, NULL);
+        lv_indev_wait_release(touch);
+    }
+    /* Never pump LVGL or wait inside a click callback. Require a completed
+     * refresh of the new page before observing a fresh release. */
+    await_frame = true;
+    lv_obj_invalidate(lv_scr_act());
+}
+
+enum key platform_poll(void) {
+    if (!ready) return NAV_LOST;
+    if (await_frame) return NAV_NONE;
+    int sample = keys >= 0 ? read_keys(gate.armed) : read_buttons();
+    enum key key = edge(&gate, sample, lv_tick_get(), keys >= 0);
+    if (key == NAV_LOST) ready = false;
+    return key;
+}
+
+int platform_ready(void) { return ready; }
+
+void platform_close(void) {
+    ready = false;
+    if (touch) lv_indev_delete(touch);
+    touch = NULL;
+    evdev_close();
+    if (keys >= 0) close(keys);
+    keys = -1;
+    for (int i = 0; i < BUTTONS; ++i) {
+        if (buttons[i].fd < 0) continue;
+        close(buttons[i].fd);
+        buttons[i].fd = -1;
+        gpio_write(GPIO "unexport", buttons[i].pin);
+    }
+    if (display) lv_disp_remove(display);
+    display = NULL;
+    if (memory != MAP_FAILED) munmap(memory, fixed.smem_len);
+    memory = MAP_FAILED;
+    if (fb >= 0) close(fb);
+    fb = -1;
+}

@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/* Real image checks, request codec and card publication. Model a single
+ * logical NAND block, interruptible selector writes and the boot probe. */
+#define CARD "card"
+#define STATE_DIR "state"
+#define image_check_written_main probe_main
+#include "actions.c"
+#include <assert.h>
+#include <ftw.h>
+
+#define INSTALL APP_FOLDER "/new.squashfs"
+#define SOURCE CARD "/" INSTALL
+#define OTHER CARD "/" RETRY_IMG
+
+struct nand { int open; };
+static struct nand system_slot, selector;
+static unsigned char installed[BLOCK_SIZE_BYTES], incoming[BLOCK_SIZE_BYTES];
+static int recovery, fail_flag = -1, low_power, lose_power, interrupted, bad_boot;
+static int erases, probes, digests, copies, oversized;
+
+const char *check_power(void) { return low_power ? "Low power" : NULL; }
+
+const char *nand_open(struct nand **n, enum partition part, FILE *log) {
+    (void)log;
+    assert(part == PART_MAIN || part == PART_OTA);
+    *n = part == PART_MAIN ? &system_slot : &selector;
+    assert(!(*n)->open);
+    (*n)->open = 1;
+    return NULL;
+}
+
+void nand_close(struct nand *n) {
+    if (!n) return;
+    assert(n->open);
+    n->open = 0;
+}
+
+const char *nand_fits(struct nand *n, uint64_t size) {
+    assert(n == &system_slot && n->open);
+    return size && size <= sizeof installed ? NULL : "Does not fit";
+}
+
+const char *nand_main_size(struct nand *n, uint32_t *size) {
+    assert(n == &system_slot && n->open);
+    if (!oversized) return image_main_span(installed, sizeof installed, size);
+    *size = MAIN_MAX + BLOCK_SIZE_BYTES;
+    return NULL;
+}
+
+const char *nand_backup_digest(struct nand *n, uint64_t size, unsigned char sha[SHA_LEN]) {
+    assert(n == &system_slot && n->open && size == sizeof installed);
+    ++digests;
+    return hash_block(installed, size, sha) ? "Hash failed" : NULL;
+}
+
+const char *nand_backup(struct nand *n, int out_fd, uint64_t size) {
+    assert(n == &system_slot && n->open && size == sizeof installed);
+    ++copies;
+    return write(out_fd, installed, size) == (ssize_t)size ? NULL : "Short copy";
+}
+
+const char *nand_flag(struct nand *n, int value) {
+    assert(n == &selector && n->open && !low_power);
+    if (fail_flag == value) return "Flag write failed";
+    recovery = value;
+    return NULL;
+}
+
+const char *nand_flash(struct nand *n, const struct image *img,
+                       const char *(*begin)(void *), void *context) {
+    assert(n == &system_slot && n->open && recovery && begin);
+    const char *err = image_read_block(img, 0, incoming);
+    if (err || !memcmp(installed, incoming, sizeof installed)) return err;
+    low_power = lose_power;
+    err = begin(context);
+    low_power = 0;
+    if (err) return err;
+    assert(install_state() == RUNNING);
+    ++erases;
+    memset(installed, 0xff, sizeof installed);
+    if (interrupted) return "Interrupted erase";
+    memcpy(installed, incoming, sizeof installed);
+    return NULL;
+}
+
+const char *probe_main(void) {
+    assert(!system_slot.open && recovery);
+    ++probes;
+    return bad_boot ? "No init" : NULL;
+}
+
+static void save(const char *path, const void *buf, size_t size) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    assert(fd >= 0 && write(fd, buf, size) == (ssize_t)size && !close(fd));
+}
+
+static void payload(unsigned char *buf, unsigned char tag) {
+    memset(buf, 0, BLOCK_SIZE_BYTES);
+    memcpy(buf, "hsqs", 4);
+    buf[13] = 16; /* 4096-byte LZO blocks */
+    buf[20] = 3;
+    buf[22] = 12;
+    buf[28] = 4;
+    buf[40] = 128;
+    buf[100] = tag;
+}
+
+static void legacy(enum install_state state, const unsigned char sha[SHA_LEN]) {
+    struct request req = {.magic = "DISC-v1", .path = INSTALL,
+                          .size = BLOCK_SIZE_BYTES, .state = state};
+    memcpy(req.sha, sha, SHA_LEN);
+    unsigned char *checksum = (unsigned char *)&req + offsetof(struct request, backup_size);
+    assert(!digest_request(&req, offsetof(struct request, backup_size), checksum));
+    save(REQUEST, &req, 248);
+}
+
+static const char *mount_failed(void) {
+    assert(install_state() == CHECKING);
+    return "No card";
+}
+
+static const char *mounted(void) {
+    assert(install_state() == CHECKING && !recovery);
+    return NULL;
+}
+
+static int cleanup(const char *path, const struct stat *st, int type, struct FTW *info) {
+    (void)st;
+    (void)type;
+    (void)info;
+    return remove(path);
+}
+
+int main(void) {
+    char dir[] = "/tmp/disc-actions-XXXXXX";
+    assert(mkdtemp(dir) && !chdir(dir) && !mkdir(CARD, 0700) && !mkdir(STATE_DIR, 0700));
+    unsigned char a[SHA_LEN], b[SHA_LEN], c[SHA_LEN], sha[SHA_LEN];
+    payload(installed, 'A');
+    payload(incoming, 'C');
+    save(OTHER, incoming, sizeof incoming);
+    assert(!os_review(RETRY_IMG, 0, c));
+    assert(!symlink(".", CARD "/" APP_FOLDER));
+    assert(os_review(APP_FOLDER "/" RETRY_IMG, 0, sha));
+    assert(!unlink(CARD "/" APP_FOLDER) && !mkdir(CARD "/" APP_FOLDER, 0700));
+    assert(!symlink("../" RETRY_IMG, SOURCE) && os_review(INSTALL, 0, sha));
+    assert(!unlink(SOURCE) && !mkfifo(SOURCE, 0600) && os_review(INSTALL, 0, sha));
+    assert(!unlink(SOURCE));
+    save(SOURCE, "not squashfs", 12);
+    assert(os_review(INSTALL, 0, sha));
+    payload(incoming, 'B');
+    save(SOURCE, incoming, sizeof incoming);
+    assert(!os_review(INSTALL, 0, b));
+    char hex[65];
+    sha_text(c, hex);
+    save(SOURCE ".sha256", hex, 64);
+    assert(os_review(INSTALL, 0, sha) && os_apply(INSTALL, 0, b));
+    assert(!unlink(SOURCE ".sha256"));
+    assert(os_review(APP_FOLDER "/../" RETRY_IMG, 0, sha));
+    assert(os_review(INSTALL, 1, sha) && os_review(RETRY_IMG, 1, sha));
+    assert(!unlink(SOURCE) && !link(OTHER, SOURCE));
+    assert(os_apply(INSTALL, 0, b) && !erases && install_state() == NO_REQUEST);
+    assert(!unlink(SOURCE));
+    save(SOURCE, incoming, sizeof incoming);
+
+    oversized = 1;
+    assert(os_backup(sha) && !digests);
+    oversized = 0;
+    assert(!os_backup(a) && !os_backup(sha) && !memcmp(sha, a, SHA_LEN) && copies == 1);
+    sha_text(a, hex);
+    char snapshot[SNAPSHOT_PATH_SIZE];
+    snprintf(snapshot, sizeof snapshot, MAIN_BACKUPS "/%s.squashfs", hex);
+    const char *restore = snapshot + sizeof CARD;
+    assert(!os_review(restore, 1, sha) && !memcmp(sha, a, SHA_LEN));
+    assert(os_review(restore, 0, sha));
+    save(snapshot, incoming, sizeof incoming);
+    assert(os_review(restore, 1, sha) && os_backup(sha) && copies == 1);
+    save(snapshot, installed, sizeof installed);
+    /* A digest-correct partition dump is not a logical snapshot. */
+    save(MAIN_BACKUPS "/dump", installed, sizeof installed);
+    assert(!truncate(MAIN_BACKUPS "/dump", 2 * BLOCK_SIZE_BYTES));
+    struct image dump;
+    assert(!image_open(&dump, MAIN_BACKUPS "/dump", MAIN_MAX));
+    close(dump.fd);
+    sha_text(dump.sha, hex);
+    char padded[SNAPSHOT_PATH_SIZE];
+    snprintf(padded, sizeof padded, MAIN_BACKUPS "/%s.squashfs", hex);
+    assert(!rename(MAIN_BACKUPS "/dump", padded));
+    assert(os_review(padded + sizeof CARD, 1, sha));
+
+    fail_flag = 1;
+    assert(os_apply(INSTALL, 0, b) && !erases && install_state() == CHECKING);
+    assert(!os_boot_main() && install_state() == NO_REQUEST);
+    fail_flag = -1;
+    interrupted = 1;
+    assert(os_apply(INSTALL, 0, b) && recovery && erases == 1);
+    assert(main_backup_sha(sha) && !memcmp(sha, a, SHA_LEN));
+    int before = digests;
+    assert(os_backup(sha) && os_boot_main() && os_auto(mounted));
+    interrupted = 0;
+    assert(!unlink(SOURCE) && !link(OTHER, SOURCE));
+    assert(os_retry() && erases == 1 && recovery);
+    bad_boot = 1;
+    assert(os_apply(RETRY_IMG, 0, c) && installed[100] == 'C' && recovery && probes == 1);
+    assert(main_backup_sha(sha) && !memcmp(sha, a, SHA_LEN));
+    bad_boot = 0;
+    assert(!unlink(SOURCE));
+    payload(incoming, 'B');
+    save(SOURCE, incoming, sizeof incoming);
+    assert(!os_retry() && installed[100] == 'B' && !recovery && digests == before);
+    assert(install_state() == NO_REQUEST && os_retry());
+
+    fail_flag = 0;
+    assert(os_apply(restore, 1, a) && recovery && installed[100] == 'A');
+    assert(main_backup_sha(sha) && !memcmp(sha, b, SHA_LEN));
+    /* Valid on-card hash, but not the rollback saved for this transaction. */
+    assert(os_review(restore, 1, sha) && os_apply(restore, 1, a));
+    fail_flag = -1;
+    assert(!os_retry() && !recovery && install_state() == NO_REQUEST);
+
+    legacy(READY, b);
+    assert(os_auto(mount_failed) && os_auto(mounted) && install_state() == CHECKING);
+    lose_power = 1;
+    assert(os_apply(RETRY_IMG, 0, c) && recovery && installed[100] == 'A');
+    assert(install_state() == CHECKING);
+    lose_power = 0;
+    assert(!os_retry() && installed[100] == 'B' && !recovery);
+    legacy(RUNNING, b);
+    before = digests;
+    memset(installed, 0xff, sizeof installed);
+    assert(os_apply(restore, 1, a) && recovery == 0 && digests == before);
+    assert(os_boot_main() && !os_retry() && installed[100] == 'B' && digests == before);
+    legacy(READY, b);
+    assert(!os_auto(mounted) && installed[100] == 'B' && !recovery);
+    legacy(READY, b);
+    assert(!os_boot_recovery() && recovery && install_state() == CHECKING);
+    low_power = 1;
+    assert(os_boot_main() && recovery && install_state() == CHECKING);
+    low_power = 0;
+    assert(!os_boot_main() && !recovery && install_state() == NO_REQUEST);
+    save(REQUEST, "torn", 4);
+    assert(os_boot_main() && os_backup(sha) && os_retry() && os_apply(INSTALL, 0, b));
+    assert(!selector.open && !system_slot.open && install_state() == INVALID_REQUEST);
+    assert(!chdir("/") && !nftw(dir, cleanup, 8, FTW_DEPTH | FTW_PHYS));
+    return 0;
+}

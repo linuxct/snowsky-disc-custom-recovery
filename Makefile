@@ -73,3 +73,5 @@ play-test: $(PLAY_IMAGES) $(SPL_DIR)/factory-play.bin
 
 spl-test: $(SPL_IMAGES)
 	$(SPL_PYTHON) tests/test_spl.py
+
+include recovery/recovery.mk
