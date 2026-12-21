@@ -16,15 +16,19 @@ import usb.core
 import usb.util
 
 import factory
+import stock
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.build/spl'
 DDR = ROOT.parent / 'diskos/flash/disc_spl_lpddr3.bin'
 DDR_SHA = '907f4c924d5d5a733e532cd07efec58f24baa566f104ab058f59686808579fb9'
 BASE, ENTRY, SNAPSHOT = 0xb2401000, 0xb2401800, 0xa0a00000
-BLOCK = 128 * 1024
+BLOCK = stock.BLOCK
+BOOT_DATA = 0xa0400000
+READ_BOOT, WRITE_PLAY = 0x3044544d, 0x59414c50
 REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
+STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_PLAY: 2}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
@@ -43,7 +47,9 @@ ERRORS = ('OK', 'invalid request', 'NAND I/O', 'unsupported or unreadable NAND',
           'PLAY changed during boot selection; keep it held or released from the start',
           'mtd1 MainOS kernel SHA-256 mismatch (expected 2.73)',
           'mtd3 recovery kernel SHA-256 mismatch (expected 2.73)',
-          'insufficient good blocks in mtd1')
+          'insufficient good blocks in mtd1', 'mtd0 ECC not clean',
+          'NAND protection already off; power cycle first', 'mtd0 is no longer stock',
+          'on-device PLAY candidate hash mismatch')
 
 
 class Result(NamedTuple):
@@ -147,7 +153,7 @@ class Rom:
         self.load(BASE, MESSAGE.pack(REQUEST, *args, *([0] * 8), b''))
         try:
             self.control(4, ENTRY)
-            time.sleep(0.01 if command == SAMPLE else 0.25)
+            time.sleep(STEP_DELAY.get(command, 0.25))
             reply = MESSAGE.unpack(self.read(BASE, MESSAGE.size))
         except usb.core.USBError as exc:
             # Linux never returns to the ROM. A missing reply alone cannot
@@ -161,6 +167,8 @@ class Rom:
         if r.error:
             why = ERRORS[r.error] if r.error < len(ERRORS) else f'error {r.error}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
+        if command == WRITE_PLAY and r.erased != 1:
+            raise RuntimeError('Missing mtd0 erase acknowledgement')
         if command in (BOOT, AUTO):
             raise RuntimeError('SPL returned to the ROM instead of booting')
         if r.flag not in (MAIN, RECOVERY, BACKUP) or (command == SAMPLE and r.flag != expected):
@@ -168,7 +176,7 @@ class Rom:
         choice = RECOVERY if r.held & PLAY else r.flag
         if r.selected != FLAGS[choice].encode().ljust(12, b'\0'):
             raise RuntimeError('PLAY/flag decision mismatch')
-        if r.erased and command != SET:
+        if r.erased and command not in (SET, WRITE_PLAY):
             raise RuntimeError('Unexpected erase indication')
         return r
 
@@ -253,6 +261,57 @@ def set_recovery(rom, before, backup):
     print(f'Verified mtd5: ota:kernel2 (erase_attempted={result.erased}). Next boot: recovery.')
 
 
+def read_mtd0(rom):
+    rom.install_probe('check-spl')
+    result = rom.step(READ_BOOT)
+    if result.chip != 0xc892:
+        raise RuntimeError('Expected C892 NAND')
+    data = b''.join(rom.read(BOOT_DATA + start, BLOCK)
+                    for start in range(0, factory.MTD0_SIZE, BLOCK))
+    digest = hashlib.sha256(data).hexdigest()
+    print(f'Physical mtd0: {len(data)} bytes, 16 clean blocks, NAND={result.chip:04x} '
+          f'mtd5={FLAGS[result.flag]}\nSHA-256={digest}', flush=True)
+    if digest not in (factory.STOCK_SHA, factory.PATCHED_SHA):
+        raise RuntimeError('Unknown mtd0 image; no automatic write or recovery')
+    factory.check_crcs(data)
+    return result, data, digest
+
+
+def install_play(rom, rescue):
+    before, original, digest = read_mtd0(rom)
+    if digest == factory.PATCHED_SHA:
+        print('Verified PLAY SPL already installed. No write requested.')
+        return
+    print('Verified stock FiiO SPL.')
+    if rescue is None:
+        return
+    if before.flag == RECOVERY:
+        raise RuntimeError('Pending recovery; no mtd0 change')
+    stock.verify_bundle(rescue, original)
+    candidate = factory.patch(original, factory.SELECTOR.read_bytes())
+    print('Verified rescue bundle and candidate. This replaces physical NAND block 0.\n'
+          'Keep USB power stable. Interruption can require mask-ROM restoration.')
+    if input('Type INSTALL PLAY to arm: ') != 'INSTALL PLAY':
+        print('Cancelled. No write requested.')
+        return
+    watch(rom, before.flag, 'install the PLAY SPL')
+    print('Keep PLAY held and USB connected through verification.', flush=True)
+    rom.install_probe('install-play')
+    try:
+        result = rom.step(WRITE_PLAY, before.flag, before.chip)
+        if (result.chip, result.flag) != (before.chip, before.flag):
+            raise RuntimeError('Chip or flag changed during install')
+        print('Block 0 verified on device. Reloading read-only probe.', flush=True)
+        after, actual, _ = read_mtd0(rom)
+        if after.flag != before.flag or actual != candidate:
+            raise RuntimeError('Independent physical mtd0 or flag verification failed')
+    except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
+        print('STOP: mtd0 installation not confirmed. Keep USB connected; do not retry '
+              'or boot normally until the flash state is known.', file=sys.stderr)
+        raise
+    print('Verified PLAY SPL: all 2 MiB match; mtd5 flag unchanged. Release PLAY and power off.')
+
+
 def boot_recovery(rom):
     print('RAM test only. Reading mtd3; no NAND writes or recovery updater.', flush=True)
     rom.install_probe('boot-recovery')
@@ -285,6 +344,9 @@ def run(rom, args):
     rom.load(BASE, checked_image(DDR, DDR_SHA))
     rom.control(4, ENTRY)
     time.sleep(2)  # diskOS board clock + LPDDR3 setup returns to the mask ROM
+    if args.check_spl or args.install_play:
+        install_play(rom, args.install_play)
+        return
     if args.boot_auto:
         rom.install_probe('boot-auto')
         print('SPL selecting and verifying the kernel on the DISC. Keep the keys steady.', flush=True)
@@ -315,6 +377,10 @@ def main():
                       help='one-shot 2.73 RAM test: hold PLAY for REC, release for MAIN; remove SD first')
     mode.add_argument('--boot-recovery', action='store_true',
                       help='PLAY-gated 2.73 mtd3 RAM boot with read-only mtd4 and no updater; remove SD first')
+    mode.add_argument('--check-spl', action='store_true',
+                      help='read and verify physical mtd0 on the C892 DISC; no writes')
+    mode.add_argument('--install-play', type=Path, metavar='RESCUE_DIR',
+                      help='install the verified PLAY selector on stock C892 NAND after confirmation')
     mode.add_argument('--set-recovery', type=Path, metavar='NEW_BACKUP_FILE',
                       help='arm a persistent mtd5 change after backup, confirmation and PLAY')
     args = parser.parse_args()

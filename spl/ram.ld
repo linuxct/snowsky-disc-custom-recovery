@@ -3,7 +3,7 @@ OUTPUT_ARCH(mips)
 ENTRY(_start)
 SECTIONS {
     . = 0xb2401800;
-    .text : { KEEP(*(.text.start)) *(.text*) *(.rodata*) }
+    .text : { KEEP(*(.text.start)) *(.text*) *(.rodata*) *(.selector) }
     .data : { *(.data*) *(.sdata*) }
     .bss : { *(.bss*) *(.sbss*) *(COMMON) }
     /DISCARD/ : { *(.MIPS.*) *(.reginfo) *(.pdr) *(.comment) *(.gnu.*) *(.note*) }

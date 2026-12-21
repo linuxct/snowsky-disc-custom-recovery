@@ -24,9 +24,11 @@
 #define LOAD 0x44414f4cu
 #define BOOT 0x544f4f42u
 #define AUTO 0x4f545541u
+#define READ_BOOT 0x3044544du
+#define WRITE_PLAY 0x59414c50u
 
-#if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) > 1
-#error "The boot probes and NAND writer must be separate images"
+#if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) + defined(CHECK_SPL) + defined(INSTALL_PLAY) > 1
+#error "The boot probes and NAND writers must be separate images"
 #endif
 
 enum flag { UNKNOWN, MAIN, RECOVERY, BACKUP };
@@ -34,7 +36,7 @@ static const char names[][12] = {"", "ota:kernel", "ota:kernel2", "ota:backup"};
 enum error { OK, BAD_REQUEST, IO, CHIP, CONFIG, ECC, BAD_BLOCK, LAYOUT,
              RECORD, CHANGED, BUTTON, UNLOCK, ERASE, PROGRAM, VERIFY, RELOCK,
              MARKER, SPACE, PENDING, NOT_LOADED, KEY_CHANGED, MAIN_HASH, RECOVERY_HASH,
-             MAIN_SPACE };
+             MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE };
 
 struct mailbox {
     u32 magic, nonce, command, expected, expected_id;
@@ -245,10 +247,17 @@ static int auto_boot(const struct chip *chip) {
 #endif
 #endif
 
+#if defined(CHECK_SPL) || defined(INSTALL_PLAY)
+#include "boot-block.h"
+#endif
+
 static int inspect(void) {
     nand_init();
     const struct chip *chip = identify();
     if (!chip) return CHIP;
+#if defined(CHECK_SPL) || defined(INSTALL_PLAY)
+    if (chip->id != 0xc892) return CHIP;
+#endif
     nand_set_cache_addr_bytes(chip->cache_addr);
     u32 config, protection;
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
@@ -266,6 +275,12 @@ static int inspect(void) {
     else if (exact_record(MAIN)) M->flag = MAIN;
     else if (exact_record(BACKUP)) M->flag = BACKUP;
     else return RECORD;
+#ifdef CHECK_SPL
+    if (M->command == READ_BOOT) return read_boot(BOOT_DATA, BOOT_BLOCKS);
+#endif
+#ifdef INSTALL_PLAY
+    if (M->command == WRITE_PLAY) return install_play(protection);
+#endif
 #ifdef BOOT_AUTO
     if (M->command == AUTO) return auto_boot(chip);
 #endif
@@ -306,8 +321,12 @@ void probe(void) {
             M->error = OK;
         }
         break;
-#ifdef SET_RECOVERY
+#if defined(SET_RECOVERY) || defined(INSTALL_PLAY)
+#ifdef INSTALL_PLAY
+    case WRITE_PLAY:
+#else
     case SET:
+#endif
         M->error = (M->held == PLAY && !M->bouncing) ? inspect() : BUTTON;
         break;
 #endif
@@ -333,6 +352,9 @@ void probe(void) {
         }
         break;
     }
+#endif
+#ifdef CHECK_SPL
+    case READ_BOOT:
 #endif
 #ifdef BOOT_AUTO
     case AUTO:

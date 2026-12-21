@@ -78,6 +78,21 @@ def prepare(source, template, output):
     (output / 'restore-stock-block0.cfg').write_text(restore)
 
 
+def verify_bundle(directory, original):
+    """Do not arm the writer if the rescue kit is stale, moved or incomplete."""
+    directory = directory.absolute()
+    if factory.read_stock(directory / 'stock-mtd0.bin') != original:
+        raise ValueError('Stock rescue image differs from the live mtd0')
+    block = directory / 'stock-block0.bin'
+    if block.is_symlink() or block.read_bytes() != memoryview(original)[:BLOCK]:
+        raise ValueError('Stock block-zero rescue image mismatch')
+    for name, target, readback in [('restore-stock-block0.cfg', block, False),
+                                   ('read-mtd0.cfg', directory / 'readback.bin', True)]:
+        path = directory / name
+        if path.read_text() != profile(board_settings(path), target, readback):
+            raise ValueError(f'Unexpected rescue policy: {name}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('dump', type=Path, help='factory mtd0 capture or independent Cloner readback')
