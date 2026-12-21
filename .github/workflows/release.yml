@@ -1,4 +1,4 @@
-name: DISC Custom Recovery
+name: SDCR — Snowsky Disc Custom Recovery
 
 on:
   push:
@@ -34,6 +34,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve the latest stable DISC firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api repos/linuxct/snowsky-disc-firmware-archive/releases/latest > "$RUNNER_TEMP/ota-release.json"
+
       - name: Install build and emulation dependencies
         run: |
           sudo apt-get update
@@ -57,7 +62,7 @@ jobs:
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
-          make -j"$(nproc)" CROSS=mips-linux-gnu- release
+          OTA_RELEASE_JSON="$RUNNER_TEMP/ota-release.json" make -j"$(nproc)" CROSS=mips-linux-gnu- release
           cd .build/dist
           sha256sum -c SHA256SUMS
           cat build-info.txt
@@ -117,5 +122,5 @@ jobs:
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "DISC Custom Recovery $tag (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
+            --title "SDCR $tag — Snowsky Disc Custom Recovery (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
             recovery-rootfs.squashfs custom-spl-patch.bin build-info.txt SHA256SUMS

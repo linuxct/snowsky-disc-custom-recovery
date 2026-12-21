@@ -2,6 +2,7 @@
 """Resolve one stable DISC release and validate its Recovery and boot inputs."""
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -124,4 +125,6 @@ def prepare(release):
 
 
 if __name__ == '__main__':
-    prepare(json.loads(subprocess.check_output([*CURL, LATEST])))
+    # CI resolves this in a separate step so the build never needs a token.
+    metadata = os.environ.get('OTA_RELEASE_JSON')
+    prepare(json.loads(Path(metadata).read_bytes() if metadata else subprocess.check_output([*CURL, LATEST])))

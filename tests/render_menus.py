@@ -38,7 +38,7 @@ def render(build):
     width = 2460
     sheet = Image.new('RGB', (width, 154 + len(ROWS) * 464), '#121b29')
     draw = ImageDraw.Draw(sheet)
-    draw.text((50, 36), 'DISC Recovery   /   Menu review', '#f3f6fc', heading)
+    draw.text((50, 36), 'SDCR — Snowsky Disc Custom Recovery   /   Menu review', '#f3f6fc', heading)
     draw.text((width - 50, 66), '360 × 360 px    ·    MIPS LVGL    ·    Sample files, battery and log data',
               '#b1bdcc', body, anchor='rm')
     count = 0
