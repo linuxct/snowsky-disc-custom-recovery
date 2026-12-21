@@ -2,6 +2,10 @@
 
 This repository owns the DISC custom SPL and custom recovery together. The working custom firmware installer applet is a separate project. Keep its current minimal recovery intact until both replacements are hardware-verified and ready for integration. The installer will then consume the tested recovery and SPL from this project, not maintain a second implementation.
 
+## Hardware baseline
+
+On a DISC running the USB RAM prototype from `25af430`, `--boot-auto` reached MAIN with no keys held and REC with PLAY held. Both results were observed on hardware. The existing recovery flag taking priority with PLAY released was verified in the MIPS model only. These tests do not establish cold boot from NAND: USB still loads the DDR initializer and the selector separately. No `mtd0` image was installed.
+
 ## Test checkpoints
 
 - Every turn that tests changes, sanitize, verify, commit the tested source and push to `git@github.com:linuxct/snowsky-disc-custom-recovery.git`. Check the destination and report the pushed revision. Do not force-push, publish unrelated edits, or make empty commits for reruns.
