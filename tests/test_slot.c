@@ -47,8 +47,20 @@ int main(void) {
     assert(offline_recovery(INSTALL, package));
     assert(!main_opens && !ota.erases[0] && !root.erases[0]);
 
-    /* Stock v18 saved through a bad-block gap, not raw partition bytes. */
+    /* Reject lookalikes and damaged padding. The genuine factory flag
+     * must survive both a Recovery install and a stock restore untouched. */
     main_default();
+    memset(ota.data[0], 0xff, B);
+    memset(ota.data[0], ' ', 256);
+    memcpy(ota.data[0], "ota:backup2", 11);
+    assert(offline_recovery(INSTALL, package));
+    ota.data[0][10] = ' ';
+    ota.data[0][255] = 0;
+    assert(offline_recovery(INSTALL_AND_BOOT, package));
+    assert(!root.logical_reads && !root.erases[0] && !ota.erases[0]);
+    ota.data[0][255] = ' ';
+
+    /* Stock v18 saved through a bad-block gap, not raw partition bytes. */
     root.bad[0] = 1;
     memset(root.data[1], 0x31, B);
     memset(root.data[2], 0x31, B);
@@ -60,6 +72,7 @@ int main(void) {
     assert(root.direct && !root.erases[0] && root.programs[1] && !ota.erases[0]);
     assert(!offline_recovery(INSTALL, package) && root.erases[1] == 1);
     assert(!offline_recovery(RESTORE_STOCK, package) && !ota.erases[0]);
+    assert(!memcmp(ota.data[0], "ota:backup ", 11) && !ota.programs[0]);
     assert(!memcmp(root.data[1], output, B) && !check_stock(BACKUP));
     const enum fault errors[] = {MOUNTED, DIRECT_UNAVAILABLE, BAD_ON_ERASE,
         FAILED_VERIFY, SHORT_PROGRAM, LOGICAL_DAMAGE, LOGICAL_ECC, MEDIA_DAMAGE};

@@ -3,6 +3,7 @@
  * linked into recovery. Tests supply that same engine with simulated I/O. */
 #ifndef DISC_SLOT_H
 #define DISC_SLOT_H
+#include "boot-flag.h"
 
 enum slot_action { CHECK, INSTALL, INSTALL_AND_BOOT, RESTORE_STOCK };
 
@@ -33,8 +34,7 @@ static const char *offline_recovery(enum slot_action action, const char *package
         /* Leave a working default boot path throughout the mtd4 erase.
          * Never silently cancel an OTA or an interrupted MainOS install. */
         if (!err) err = checked_read(ota, ota->raw, 0, readback, PAGE_BYTES, "selector", NULL);
-        if (!err && (memcmp(readback, "ota:kernel", 10) ||
-                     (readback[10] != ' ' && readback[10] != 0))) err = "Not set to boot MainOS";
+        if (!err) err = require_main_boot(readback, ota->log);
         if (!err) err = replace_recovery(&recovery);
         if (!err && action == INSTALL_AND_BOOT) {
             err = check_power();

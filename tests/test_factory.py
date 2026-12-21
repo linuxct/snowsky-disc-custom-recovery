@@ -282,7 +282,9 @@ class Factory(unittest.TestCase):
     def test_boot_pairs(self):
         for image, key, flag, target in [
             (self.original, PLAY, b'ota:kernel', MAIN),
+            (self.original, 0, b'ota:backup', MAIN),
             (self.original, 0, b'ota:kernel2', REC),
+            (self.patched, 0, b'ota:backup', MAIN),
             (self.patched, 0, b'ota:kernel', MAIN),
             (self.patched, PLAY, b'ota:kernel', REC),
             (self.patched, 0, b'ota:kernel2', REC),

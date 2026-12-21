@@ -80,7 +80,7 @@ $(R)/package.h: $(RECOVERY) $(STOCK)
 	printf '#define PACKAGE_SHA "%s"\n#define STOCK_SHA "%s"\n#define STOCK_SIZE %su\n' \
 		"$${package%% *}" "$${stock%% *}" "$$size" > $@
 
-$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h $(R)/package.h $(R)/inputs recovery/recovery.mk
+$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h $(R)/package.h $(R)/inputs recovery/recovery.mk
 	$(CC) $(ABI) $(RFLAGS) -s $< $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
 
 HOST_TESTS := $(addprefix $(R)/test_,input actions storage linux_spl slot nand power image)
@@ -98,7 +98,7 @@ $(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c $(RHEAD) $(R)/inputs
 $(R)/test_storage: tests/test_storage.c recovery/storage.c $(RHEAD) $(R)/inputs $(INSPECT)
 	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_slot: tests/test_slot.c recovery/slot.h $(R)/inputs recovery/recovery.mk
+$(R)/test_slot: tests/test_slot.c recovery/slot.h recovery/boot-flag.h $(R)/inputs recovery/recovery.mk
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_nand: $(R)/inputs
