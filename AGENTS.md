@@ -8,6 +8,8 @@ Installation must work on the DISC itself, without a PC, USB boot or Cloner. The
 
 The owner confirmed both live screens on the DISC: MAIN released and REC with PLAY held, first with `--boot-auto` (`25af430`), then with `--boot-factory` (`baf5a37`) using FiiO initialization and the patched selector. After the `83b5567` installation procedure the owner reported the expected normal and PLAY cold boots. This is a hardware report for one player, not an independently captured readback or a test of installation through Linux MTD. Pending recovery priority is model-tested only.
 
+On one DISC the owner confirmed the `ac07fdb` RAM test (`--test-ui`): the scripted menus ran and the packaged Recovery UI then displayed **Recovery locked / Userdata not mounted / No writes allowed**. This is the expected result with userdata deliberately offline. It verifies startup and rendering on the original Recovery kernel without a backlight sysfs node, not physical button navigation, normal cold boot, or an installation. The RAM test does not replace the installed Recovery.
+
 ## Test checkpoints
 
 - Every turn that tests changes, sanitize, verify, commit the tested source and push to `git@github.com:linuxct/snowsky-disc-custom-recovery.git`. Check the destination and report the pushed revision. Do not force-push, publish unrelated edits, or make empty commits for reruns.
