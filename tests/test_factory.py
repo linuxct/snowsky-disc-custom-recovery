@@ -12,6 +12,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 from unicorn import Uc, UC_ARCH_MIPS, UC_MODE_LITTLE_ENDIAN, UC_MODE_MIPS32
@@ -20,14 +21,44 @@ from unicorn.mips_const import (UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2,
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'spl'))
 import factory
+import run
 
 MAIN, REC, OTA = 0x00200000, 0x08a00000, 0x0ab00000
 ENTRY = 0x80f00000
 PLAY = 1 << 15
 
 
+class UsbRom:
+    """Capture exactly what the host transfers and starts, including readback."""
+    def __init__(self, corrupt=False):
+        self.started = None
+        self.corrupt = corrupt
+
+    def ctrl_transfer(self, kind, cmd, hi, lo, data, timeout):
+        assert kind == 0x40 and self.started is None
+        value = hi << 16 | lo
+        if cmd == 1:
+            assert value == run.BASE
+        elif cmd == 2:
+            assert 0 < value <= 20 * 1024
+            self.size = value
+        else:
+            assert cmd == 4
+            self.started = value
+        return 0
+
+    def write(self, ep, data, timeout):
+        assert ep == 1 and len(data) == self.size
+        self.stage = data
+        return len(data)
+
+    def read(self, ep, size, timeout):
+        assert ep == 0x81 and size == self.size
+        return self.stage[:-1] + bytes([self.stage[-1] ^ 1]) if self.corrupt else self.stage
+
+
 class FactoryBoard:
-    def __init__(self, boot, kernels, flag, keys, table=None):
+    def __init__(self, boot, kernels, flag, keys, table=None, usb=None):
         u = self.uc = Uc(UC_ARCH_MIPS, UC_MODE_LITTLE_ENDIAN | UC_MODE_MIPS32)
         u.mem_map(0x12400000, 0x6000)  # TCSM: stack, SPL, zero-initialized BSS
         u.mem_map(0, 0x1400000)        # DDR through the end of both uImages
@@ -36,12 +67,17 @@ class FactoryBoard:
         u.mem_map(0x10033000, 0x1000)  # UART3
         u.mmio_map(0x10010000, 0x1000, self.pin, None, self.configure, None)
         u.mmio_map(0x13440000, 0x2000, self.read, None, self.write, None)
-        u.mem_write(0x12401000, bytes(boot[:0x40e4]))
+        if usb is None:
+            u.mem_write(0x12401000, bytes(boot[:0x40e4]))
+            u.reg_write(UC_MIPS_REG_SP, 0xb2401000)
+        else:
+            u.mem_write(0x12401000, usb.stage)
+            self.run(usb.started, 0xb2401800)
+            assert u.reg_read(UC_MIPS_REG_SP) == 0xb2401000
         u.mem_write(0x10033014, b'\x60')  # transmitter empty
         u.mem_write(0x124049b0, struct.pack('<I', 0xb0033000))
         u.mem_write(0x12404a88, struct.pack('<I', 0xb24049d0))
         u.reg_write(UC_MIPS_REG_K0, 0xb2404a10)
-        u.reg_write(UC_MIPS_REG_SP, 0xb2401000)
         u.reg_write(UC_MIPS_REG_RA, 0xb2401000)
         # Execute FiiO's DDR-profile selection on the captured board ID. Do
         # not pretend to model clocks, PHY training or the NAND mask ROM.
@@ -54,7 +90,8 @@ class FactoryBoard:
         self.loads = set()
 
     def run(self, start, stop):
-        self.uc.emu_start(start, stop, count=60_000_000)
+        # The USB diagnostic also hashes the complete uImage on the modeled CPU.
+        self.uc.emu_start(start, stop, count=800_000_000)
         pc = self.uc.reg_read(UC_MIPS_REG_PC)
         if pc != stop:
             raise AssertionError(f'Factory SPL stopped at {pc:#x}, expected {stop:#x}')
@@ -135,9 +172,17 @@ class Factory(unittest.TestCase):
                 cls.kernels[offset] = f.read(size)
 
     def test_patch_scope_and_idempotence(self):
-        for image in (self.original, self.patched):
-            self.assertEqual(factory.crc7(memoryview(image)[factory.BODY]), image[9])
-        for a, b in [(0, 9), (10, 0x2940), (0x2a0c, factory.MTD0_SIZE)]:
+        for image, codes in [(self.original, (1, 0x3e, 0x20)), (self.patched, (0x20, 0x3e, 0x24))]:
+            self.assertEqual((image[9], image[14], image[15]), codes)
+            factory.check_crcs(image)
+        # Reproduce the old candidate: body CRC updated, header CRC stale.
+        stale = bytearray(self.patched)
+        stale[15] = self.original[15]
+        with self.assertRaisesRegex(ValueError, 'header CRC7'):
+            factory.check_crcs(stale)
+        with self.assertRaisesRegex(ValueError, 'Unrecognized'):
+            factory.patch(stale, self.overlay)
+        for a, b in [(0, 9), (10, 15), (16, 0x2940), (0x2a0c, factory.MTD0_SIZE)]:
             self.assertEqual(memoryview(self.original)[a:b], memoryview(self.patched)[a:b])
         self.assertIsNone(factory.patch(self.patched, self.overlay))
         for offset in (9, 0x2940, 0x5800, factory.MTD0_SIZE - 1):
@@ -169,6 +214,70 @@ class Factory(unittest.TestCase):
             short.write_bytes(self.original[:0x40e4])
             with self.assertRaisesRegex(ValueError, 'regular 2 MiB'):
                 factory.main([str(short), '--output', str(out)])
+
+    def upload(self, baseline=False):
+        usb = UsbRom()
+        args = SimpleNamespace(boot_factory=None if baseline else self.source,
+                               factory_baseline=self.source if baseline else None)
+        with redirect_stdout(io.StringIO()):
+            run.run(run.Rom(usb), args)
+        return usb
+
+    def test_factory_usb_diagnostic(self):
+        for baseline, key, flag, target in [
+            (True, PLAY, b'ota:kernel', MAIN),
+            (False, 0, b'ota:kernel', MAIN),
+            (False, PLAY, b'ota:kernel', REC),
+            (False, 0, b'ota:kernel2', REC),
+        ]:
+            with self.subTest(baseline=baseline, key=key, flag=flag):
+                usb = self.upload(baseline)
+                source = self.original if baseline else self.patched
+                for a, end in [(0, 0x2140), (0x2148, 0x2894), (0x2898, 0x40e4)]:
+                    self.assertEqual(usb.stage[a:end], source[a:end])
+                b = FactoryBoard(self.original, self.kernels, flag, itertools.repeat(key), usb=usb)
+                b.run(0x92403120, ENTRY)
+                self.assertEqual(b.loads, {0x5800, OTA, target})
+                self.assertEqual(b.uc.mem_read(0xefffc0, len(self.kernels[target])), self.kernels[target])
+                self.assertEqual(b.uc.reg_read(UC_MIPS_REG_A1), 0x80000800)
+                ptr, = struct.unpack('<I', b.uc.mem_read(0x804, 4))
+                tail = bytes(b.uc.mem_read(ptr & 0x1fffffff, min(1024, 0xb2406000 - ptr)))
+                cmd = tail[:tail.index(0)]  # require NUL before the Linux command-line limit
+                opts, init = cmd.split(b' -- ')
+                root = b'root=/dev/mtdblock_bbt_ro2' if target == MAIN else b'root=/dev/mtdblock_bbt_ro4'
+                self.assertIn(root, opts.split())
+                self.assertIn(b'ro', opts.split())
+                self.assertNotIn(b'rw', opts.split())
+                self.assertIn(b'init=/bin/sh', opts.split())
+                self.assertNotIn(b'linuxrc', cmd)
+                self.assertIn(b'cmd_fb display', init)
+                self.assertIn(b'sleep 2', init)
+
+    def test_usb_refuses_corrupt_or_unexpected_images(self):
+        usb = UsbRom(corrupt=True)
+        rom = run.Rom(usb)
+        with self.assertRaisesRegex(RuntimeError, 'SRAM transfer mismatch'):
+            rom.boot_factory(self.source, False)
+        with self.assertRaisesRegex(ValueError, 'Outside'):
+            rom.load(run.BASE, usb.stage)
+        with tempfile.TemporaryDirectory() as d:
+            wrong = Path(d) / 'not-stock.bin'
+            wrong.write_bytes(self.patched)
+            for baseline in (True, False):
+                with self.assertRaisesRegex(ValueError, 'original'):
+                    rom.boot_factory(wrong, baseline)
+        self.assertIsNone(usb.started)
+
+    def test_usb_invalid_header_or_digest_halts(self):
+        usb = self.upload()
+        for offset in (0, 12, 16, 20, 28, len(self.kernels[MAIN]) - 1):
+            with self.subTest(corrupt_byte=offset):
+                image = bytearray(self.kernels[MAIN])
+                image[offset] ^= 1
+                b = FactoryBoard(self.original, {MAIN: image}, b'ota:kernel', itertools.repeat(0), usb=usb)
+                b.run(0x92403120, 0x92404060)
+                if offset < 64:
+                    self.assertEqual(b.uc.mem_read(0xefffc0, 4), bytes(4))
 
     def test_boot_pairs(self):
         for image, key, flag, target in [

@@ -15,6 +15,8 @@ from typing import NamedTuple
 import usb.core
 import usb.util
 
+import factory
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / '.build/spl'
 DDR = ROOT.parent / 'diskos/flash/disc_spl_lpddr3.bin'
@@ -63,6 +65,36 @@ def checked_image(path, digest):
     return image
 
 
+def built_image(variant):
+    path = BUILD / (variant + '.bin')
+    digest = path.with_suffix('.bin.sha256').read_text().split()[0]
+    return checked_image(path, digest)
+
+
+# X2000 PM 40.7: 20 KiB from BASE. Only the identity-checked FiiO diagnostic
+# uses the larger window. Its entry follows the last factory BSS byte at 0xb240511b.
+FACTORY_START = 0xb2405120
+
+
+def factory_stage(dump, baseline):
+    stock = factory.read_stock(dump)
+    source = stock if baseline else factory.patch(stock, factory.SELECTOR.read_bytes())
+    guard = built_image('factory-usb')
+    size = FACTORY_START - BASE + len(guard)
+    if not 0x41c0 < size <= 20 * 1024:
+        raise ValueError('Invalid factory USB stage size')
+    image = bytearray(size)
+    image[:factory.BODY.stop] = memoryview(source)[:factory.BODY.stop]
+    image[FACTORY_START - BASE:] = guard
+    # Guard uImage size and addresses before stock_parse. After select_boot,
+    # replace both the Linux and non-Linux dispatches, without touching the
+    # selector. jal check_header; ...; j diagnose; move a0,v0 (delay slot).
+    struct.pack_into('<I', image, 0x2894, 0x0c000000 | ((0xb2405130 >> 2) & 0x03ffffff))
+    struct.pack_into('<II', image, 0x2140, 0x08000000 | ((0xb24051c0 >> 2) & 0x03ffffff),
+                     0x00402025)
+    return bytes(image)
+
+
 class Rom:
     def __init__(self, dev):
         self.dev = dev
@@ -82,15 +114,32 @@ class Rom:
     def load(self, address, data):
         if not data or address < BASE or address + len(data) > 0xb2404000:
             raise ValueError('Outside X2000 SRAM window')
+        self._transfer(address, data)
+
+    def _transfer(self, address, data):
         self.control(1, address)
         self.control(2, len(data))
         if self.dev.write(1, data, 5000) != len(data) or self.read(address, len(data)) != data:
             raise RuntimeError(f'SRAM transfer mismatch at {address:#x}')
 
     def install_probe(self, variant):
-        path = BUILD / (variant + '.bin')
-        digest = path.with_suffix('.bin.sha256').read_text().split()[0]
-        self.load(ENTRY, checked_image(path, digest))
+        self.load(ENTRY, built_image(variant))
+
+    def boot_factory(self, dump, baseline):
+        # Never pass this path through the DDR bootstrap or the mailbox:
+        # FiiO uses the original header (including the board ID) and its own DDR code.
+        image = factory_stage(dump, baseline)
+        self._transfer(BASE, image)
+        print(f'FiiO {"stock" if baseline else "PLAY"} selector: {len(image)} bytes verified in SRAM. '
+              'Starting diagnostic only. No NAND erase/program or updater.', flush=True)
+        try:
+            self.control(4, FACTORY_START)
+        except usb.core.USBError as exc:
+            if exc.errno not in (errno.ENODEV, errno.ETIMEDOUT):
+                raise
+            print('USB disconnected or timed out during START1.')
+        print('Only MAIN or REC with a changing bar confirms Linux started. '
+              'Power off before the next test.')
 
     def step(self, command, expected=0, chip=0):
         nonce = secrets.randbits(32)
@@ -222,6 +271,9 @@ def boot_recovery(rom):
 
 
 def run(rom, args):
+    if args.boot_factory or args.factory_baseline:
+        rom.boot_factory(args.boot_factory or args.factory_baseline, bool(args.factory_baseline))
+        return
     if args.buttons_only:
         rom.install_probe('probe')
         print('SRAM only: starting with ota:kernel in RAM. NAND not accessed.')
@@ -255,6 +307,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--buttons-only', action='store_true', help='no DDR bootstrap or NAND access')
+    mode.add_argument('--boot-factory', type=Path, metavar='STOCK_DUMP',
+                      help='FiiO SPL in RAM, PLAY selects REC; remove SD, set keys before launch')
+    mode.add_argument('--factory-baseline', type=Path, metavar='STOCK_DUMP',
+                      help='same RAM diagnostic with the original FiiO selector; remove SD first')
     mode.add_argument('--boot-auto', action='store_true',
                       help='one-shot 2.73 RAM test: hold PLAY for REC, release for MAIN; remove SD first')
     mode.add_argument('--boot-recovery', action='store_true',

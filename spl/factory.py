@@ -11,21 +11,39 @@ import sys
 SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/factory-play.bin'
 MTD0_SIZE = 2 << 20
 STOCK_SHA = '55653576e5fc4dbd680203f4250ecd77d249d37ed775377453ea2f164f263a27'
-PATCHED_SHA = '54394fecf99af64ef25d6fd732ba711c50a5ae117b17de3690f8cf7fc6a1417c'
+PATCHED_SHA = '89b8c943b1ea27a4e85262a3ae72ee77fb1d941253b64ba3a770b7619c01c2e0'
 # File offsets in this exact build, relative to the TCSM load base 0xb2401000.
 START, END = 0x2940, 0x2a0c
 BODY = slice(0x800, 0x40e4)
-CRC = 9
+# X2000 Programming Manual, table 40-4. The header covers both other CRCs.
+CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
 
 
 def crc7(data):
-    """Ingenic spi_checksum: CRC-7/MMC over the SPL body, excluding the header."""
+    """Ingenic spi_checksum: unshifted CRC-7/MMC."""
     value = 0
     for byte in data:
         value ^= byte
         for _ in range(8):
             value = ((value << 1) & 255) ^ (0x12 if value & 0x80 else 0)
     return value >> 1
+
+
+def check_crcs(image):
+    data = memoryview(image)
+    for offset, region, name in ((CODE_CRC, BODY, 'code'),
+                                 (ENV_CRC, slice(0x100, 0x200), 'environment'),
+                                 (HEAD_CRC, slice(0, HEAD_CRC), 'header')):
+        if crc7(data[region]) != image[offset]:
+            raise ValueError(f'Bad SPI NAND {name} CRC7')
+
+
+def read_stock(path):
+    image = read_dump(path)
+    if hashlib.sha256(image).hexdigest() != STOCK_SHA:
+        raise ValueError('Expected the original DISC factory mtd0 capture')
+    check_crcs(image)
+    return image
 
 
 def read_dump(path):
@@ -48,7 +66,9 @@ def patch(image, selector):
         raise ValueError('Wrong selector size')
     result = bytearray(image)
     result[START:END] = selector
-    result[CRC] = crc7(memoryview(result)[BODY])
+    result[CODE_CRC] = crc7(memoryview(result)[BODY])
+    result[HEAD_CRC] = crc7(result[:HEAD_CRC])
+    check_crcs(result)
     if hashlib.sha256(result).hexdigest() != PATCHED_SHA:
         raise ValueError('Candidate SHA-256 mismatch; check the selector build')
     return result

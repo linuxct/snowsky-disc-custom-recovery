@@ -12,7 +12,7 @@ SPL_HASH := $(addprefix $(SPL_DIR)/,sha256.h sha256.c)
 SPL_FLAGS := -EL -march=mips32r2 -mabi=32 -msoft-float -G0 -mno-abicalls -fno-pic \
              -ffreestanding -fno-builtin -nostdlib -fno-stack-protector -static \
              -Os -Wall -Wextra -Werror -Wframe-larger-than=512 -ffunction-sections \
-             -fdata-sections -I$(SPL_DIR) -Wl,--build-id=none,--gc-sections,-T,spl/ram.ld
+             -fdata-sections -I$(SPL_DIR) -Wl,--build-id=none,--gc-sections
 SPL_PYTHON ?= $(if $(wildcard .build/spl-env/bin/python),.build/spl-env/bin/python,python3)
 
 .PHONY: spl spl-env spl-test factory-test
@@ -38,9 +38,9 @@ $(SPL_DIR)/set-recovery.bin: SPL_VARIANT := -DSET_RECOVERY
 $(SPL_DIR)/boot-recovery.bin: SPL_VARIANT := -DBOOT_RECOVERY
 $(SPL_DIR)/boot-auto.bin: SPL_VARIANT := -DBOOT_AUTO
 $(SPL_DIR)/boot-auto.bin: $(SPL_HASH)
-$(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h
+$(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h spl/kernels.h
 $(SPL_IMAGES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
-	$(CC) $(SPL_FLAGS) $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
+	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
 	if [[ '$(@F)' != set-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
@@ -54,7 +54,13 @@ $(SPL_DIR)/factory-play.bin: spl/factory-play.S Makefile
 		$< -o $(@:.bin=.elf)
 	$(CROSS)objcopy -j .selector -O binary $(@:.bin=.elf) $@
 
-factory-test: $(SPL_DIR)/factory-play.bin
+$(SPL_DIR)/factory-usb.bin: spl/factory-start.S spl/factory-usb.c spl/factory-usb.ld \
+                          spl/panel.h spl/kernels.h Makefile $(SPL_DIR)/nand.h $(SPL_HASH)
+	$(CC) $(SPL_FLAGS) -Tspl/factory-usb.ld $(filter %.S %.c,$^) -o $(@:.bin=.elf)
+	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
+	sha256sum $@ > $@.sha256
+
+factory-test: $(SPL_DIR)/factory-play.bin $(SPL_DIR)/factory-usb.bin
 	$(SPL_PYTHON) tests/test_factory.py
 
 spl-test: $(SPL_IMAGES)
