@@ -20,6 +20,7 @@ static void capture_busy(const char *title, const char *message);
 static lv_color_t frame[SIDE][SIDE];
 static enum install_state state;
 static enum boot_image spl;
+static enum backup_target saved_target;
 static int unsafe, mounted, injected, saved, writes, reviewed, restored, rebooted;
 static const char *sequence, *capture;
 static int collect, missing_backup, no_sd, busy_sd, no_gauge, empty, many;
@@ -77,6 +78,19 @@ static void check_motion(int centre) {
     compare_frame(centre);
 }
 
+/* Feed held GPIO levels through the same gate as the live menu. No writes
+ * to the device's GPIO files, including in the RAM-only diagnostic. */
+static struct gate held;
+static uint32_t held_time;
+static enum key hold(int mask) {
+    if (held.sample != mask) {
+        held = (struct gate){.armed = true};
+        assert(edge(&held, mask, held_time, false) == NAV_NONE);
+        held_time += 30;
+    } else held_time += 550;
+    return edge(&held, mask, held_time, false);
+}
+
 static enum key scripted_poll(void) {
     assert(platform_poll() != NAV_LOST);
     if (await_frame) return NAV_NONE;
@@ -90,6 +104,9 @@ static enum key scripted_poll(void) {
     case 'u': return NAV_PREV;
     case 'd': return NAV_NEXT;
     case 'p': return NAV_SELECT;
+    case '+': return hold(1);
+    case '-': return hold(2);
+    case '*': return hold(4);
     case 'H':
         shot("home");
         /* Icons alone aren't enough: every menu row needs distinct text
@@ -205,7 +222,12 @@ const char *run_job(struct job *job) {
         if (job->op == REVIEW) {
             if (expected_path) assert(!strcmp(job->file, expected_path));
             ++reviewed;
-        } else ++saved;
+        } else {
+            assert(state == NO_REQUEST && job->target < BACKUP_COUNT);
+            saved_target = job->target;
+            job->installed = spl;
+            ++saved;
+        }
         for (unsigned i = 0; i < SHA_LEN; ++i) job->sha[i] = i * 7;
         return NULL;
     case APPLY:
@@ -214,7 +236,10 @@ const char *run_job(struct job *job) {
         break;
     case BOOT_MAIN: assert(state == CHECKING || state == NO_REQUEST); state = NO_REQUEST; return NULL;
     case BOOT_RECOVERY: assert(state == NO_REQUEST); return NULL;
-    case CHECK_SPL: job->installed = spl; return NULL;
+    case CHECK_SPL:
+        job->installed = spl;
+        if (job->restore) memset(job->sha, 0x8c, SHA_LEN);
+        return NULL;
     case CHANGE_SPL:
         assert(job->installed == spl && state == NO_REQUEST);
         spl = spl == BOOT_CUSTOM ? BOOT_STOCK : BOOT_CUSTOM;
@@ -262,11 +287,19 @@ static void review_menus(void) {
     screen("reboot-recovery", NO_REQUEST, "upd");
     screen("images", NO_REQUEST, "p");
     screen("install-action", NO_REQUEST, "ppd");
-    screen("backup-prompt", NO_REQUEST, "dp");
-    screen("backup-action", NO_REQUEST, "dpd");
-    screen("backups", NO_REQUEST, "ddp");
-    screen("backups-next", NO_REQUEST, "ddpd");
-    screen("restore-action", NO_REQUEST, "ddppd");
+    screen("backup-targets", NO_REQUEST, "dp");
+    screen("backup-prompt", NO_REQUEST, "dpp");
+    screen("backup-action", NO_REQUEST, "dppd");
+    screen("backup-recovery", NO_REQUEST, "dpdp");
+    screen("backup-spl", NO_REQUEST, "dpddp");
+    screen("backup-userdata", NO_REQUEST, "dpdddp");
+    screen("recovery-saved", NO_REQUEST, "dpdpdp");
+    screen("stock-saved", NO_REQUEST, "dpddpdp");
+    screen("userdata-saved", NO_REQUEST, "dpdddpdp");
+    screen("restore-targets", NO_REQUEST, "ddp");
+    screen("backups", NO_REQUEST, "ddpp");
+    screen("backups-next", NO_REQUEST, "ddppd");
+    screen("restore-action", NO_REQUEST, "ddpppd");
     screen("log-entry", NO_REQUEST, "uuppp");
     screen("mount", NO_REQUEST, "uupdp");
     screen("eject", NO_REQUEST, "uupddp");
@@ -295,8 +328,8 @@ static void review_menus(void) {
     screen("empty-folder", NO_REQUEST, "pdp");
     screen("folder-return", NO_REQUEST, "pdpp");
     screen("long-confirm", NO_REQUEST, "pppp");
-    screen("backup-folders", NO_REQUEST, "ddpddddd");
-    screen("nested-backup", NO_REQUEST, "ddppp");
+    screen("backup-folders", NO_REQUEST, "ddppddddd");
+    screen("nested-backup", NO_REQUEST, "ddpppp");
     screen("log-last", NO_REQUEST, "uupp");
     screen("log-middle", NO_REQUEST, "uuppuuuu");
     screen("log-back", NO_REQUEST, "uuppd");
@@ -304,7 +337,7 @@ static void review_menus(void) {
     many = 0;
     empty = 1;
     screen("no-images", NO_REQUEST, "p");
-    screen("no-backups", NO_REQUEST, "ddp");
+    screen("no-backups", NO_REQUEST, "ddpp");
     screen("log-empty", NO_REQUEST, "uupp");
     empty = 0;
     screen("stock-present", NO_REQUEST, "uupdddp");
@@ -313,6 +346,7 @@ static void review_menus(void) {
     screen("spl-action", NO_REQUEST, "dddpdpd");
     screen("spl-installed", NO_REQUEST, "dddpdpdp");
     screen("custom-present", NO_REQUEST, "dddp");
+    screen("custom-saved", NO_REQUEST, "dpddpdp");
     screen("stock-prompt", NO_REQUEST, "uupdddp");
     screen("stock-action", NO_REQUEST, "uupdddpd");
     error_screen("spl-failed", "uupdddpdp", CHANGE_SPL, "Need stock-spl.bin on SD");
@@ -322,7 +356,7 @@ static void review_menus(void) {
     error_screen("spl-check", "dddp", CHECK_SPL, "SPL ECC check failed");
     error_screen("check-failed", "pp", REVIEW, "Selected file changed");
     error_screen("install-stopped", "ppdp", APPLY, "Image changed on SD");
-    error_screen("backup-failed", "dpdp", SAVE, "Cannot mount SD card");
+    error_screen("backup-failed", "dppdp", SAVE, "Cannot mount SD card");
     error_screen("reboot-failed", "upp", BOOT_MAIN, "Unsafe boot target");
     screen("untouched", CHECKING, "");
     screen("boot-mainos", CHECKING, "u");
@@ -346,13 +380,17 @@ int main(int argc, char **argv) {
     if (!setjmp(end)) recovery_menu("Userdata not mounted");
     drive(NO_REQUEST, "HTppITp");
     assert(reviewed == 1 && !writes && !rebooted); /* Cancel by default */
-    drive(NO_REQUEST, "ddpMdNdT"); /* Two overflowing names, then Back. */
+    drive(NO_REQUEST, "ddppMdNdT"); /* Two overflowing names, then Back. */
     many = 1;
+    /* PLAY must leave the new folder list alone. Each volume hold must
+     * move exactly as far as three separate taps in the other direction. */
+    drive(NO_REQUEST, "*[**][---uuu]ddd[+++ddd]");
+    assert(!reviewed && !writes);
     expected_path = "Archives/2026/DiscOS-2.73-December.squashfs";
     drive(NO_REQUEST, "puuddppp"); /* Last -> Back -> first -> nested image. */
     assert(reviewed == 1 && !writes);
     expected_path = "Archives/2026/MainOS.mtd";
-    drive(NO_REQUEST, "ddpppp");
+    drive(NO_REQUEST, "ddppppp");
     assert(reviewed == 1 && !writes);
     expected_path = "DiscOS-2.71.squashfs";
     drive(NO_REQUEST, "pdppddddp"); /* Empty, .., refocus Empty, then first file. */
@@ -368,9 +406,21 @@ int main(int argc, char **argv) {
     many = 0;
     drive(NO_REQUEST, "ppdp");
     assert(writes == 1 && rebooted && !restored);
-    drive(NO_REQUEST, "dpdpB");
-    assert(saved && !writes);
-    drive(NO_REQUEST, "ddppRTdp");
+    drive(NO_REQUEST, "dpup");
+    assert(!saved && !writes);
+    drive(NO_REQUEST, "dppp");
+    assert(!saved && !writes);
+    drive(NO_REQUEST, "dppdpB");
+    assert(saved == 1 && saved_target == BACKUP_MAIN && !writes);
+    drive(NO_REQUEST, "dpdpdp");
+    assert(saved == 1 && saved_target == BACKUP_RECOVERY && !writes);
+    drive(NO_REQUEST, "dpddpdp");
+    assert(saved == 1 && saved_target == BACKUP_SPL && !writes);
+    drive(NO_REQUEST, "dpdddpdp");
+    assert(saved == 1 && saved_target == BACKUP_USERDATA && !writes);
+    drive(NO_REQUEST, "ddpup");
+    assert(!reviewed && !writes && !saved);
+    drive(NO_REQUEST, "ddpppRTdp");
     assert(restored && rebooted);
     drive(NO_REQUEST, "uuppL");
     assert(!writes && !rebooted);
@@ -386,6 +436,11 @@ int main(int argc, char **argv) {
     assert(writes == 1 && spl == BOOT_CUSTOM && !rebooted);
     drive(NO_REQUEST, "dddpp");
     assert(!writes && spl == BOOT_CUSTOM);
+    drive(NO_REQUEST, "ddpdpp");
+    assert(!writes && !reviewed && spl == BOOT_CUSTOM);
+    drive(NO_REQUEST, "ddpdpdp");
+    assert(writes == 1 && !reviewed && spl == BOOT_STOCK);
+    spl = BOOT_CUSTOM;
     drive(NO_REQUEST, "uupdddpdp");
     assert(writes == 1 && spl == BOOT_STOCK);
     drive(READY, "");

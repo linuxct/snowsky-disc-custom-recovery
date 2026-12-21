@@ -16,7 +16,7 @@
 #include "gpio.h"
 #include "platform.h"
 
-enum { SIDE = 360, PRESS_MS = 30, RELEASE_MS = 60 };
+enum { SIDE = 360, PRESS_MS = 30, RELEASE_MS = 60, HOLD_MS = 500, STEP_MS = 180 };
 _Static_assert(sizeof(lv_color_t) == 4, "DISC requires the SDK's 32-bit LVGL configuration");
 static int fb = -1, keys = -1;
 static struct fb_fix_screeninfo fixed;
@@ -113,37 +113,62 @@ static int read_buttons(void) {
     return mask;
 }
 
-/* x2000_key can deliver both halves of a short press at release. Only its
- * three short codes are edges; never turn repeats or gestures into selections. */
+/* MainOS reports a short press on release, but has distinct key-down
+ * codes for held volume buttons. No PLAY gesture is a selection. */
+static int button_mask(unsigned code) {
+    if (code == 263) code = 251;
+    if (code == 262) code = 252;
+    for (int i = 0; i < BUTTONS; ++i) if (buttons[i].code == (int)code) return 1 << i;
+    return BLOCKED;
+}
 static int event_mask(const struct input_event *events, size_t count) {
-    int press = 0;
+    int press = 0, repeated = 0;
     for (size_t i = 0; i < count; ++i) {
         const struct input_event *e = &events[i];
         if (e->type == EV_SYN && e->code == SYN_DROPPED) return BLOCKED;
         if (e->type != EV_KEY) continue;
-        if (e->value == 1 && !press) press = e->code;
+        /* Use the physical state, not the driver's repeat rate or backlog. */
+        if (e->value == 2 && (e->code == 262 || e->code == 263)) {
+            if ((press && press != e->code) || (repeated && repeated != e->code)) return BLOCKED;
+            repeated = e->code;
+            continue;
+        }
+        if (e->value == 1 && !press && !repeated) press = e->code;
         else if (e->value != 0 || e->code != press) return BLOCKED;
     }
-    for (int i = 0; i < BUTTONS; ++i) if (buttons[i].code == press) return 1 << i;
-    return BLOCKED;
+    return press ? button_mask(press) : 0;
+}
+
+static int held_mask(const unsigned char *down) {
+    int mask = 0;
+    for (unsigned i = 0; i <= KEY_MAX / 8; ++i) {
+        unsigned bits = down[i];
+        if (!bits) continue;
+        if (mask || (bits & (bits - 1))) return BLOCKED;
+        unsigned code = i * 8 + __builtin_ctz(bits);
+        if (code != 262 && code != 263) return BLOCKED;
+        mask = button_mask(code);
+    }
+    return mask;
 }
 
 static int read_keys(bool armed) {
     struct input_event events[32];
     ssize_t n = read(keys, events, sizeof events);
     if (n == (ssize_t)sizeof events) return BLOCKED; /* backlog: drain before rearming */
-    if (n > 0 && n % sizeof *events == 0) return event_mask(events, n / sizeof *events);
-    if (n < 0 && errno == EINTR) return BLOCKED;
-    if (n >= 0 || errno != EAGAIN) return -1;
+    if (n > 0 && n % sizeof *events == 0) {
+        int mask = event_mask(events, n / sizeof *events);
+        if (mask) return mask;
+    } else if (n < 0 && errno == EINTR) return BLOCKED;
+    else if (n >= 0 || errno != EAGAIN) return -1;
     if (armed) return 0;
     /* An empty queue isn't proof of release, especially at cold boot. */
     unsigned char down[KEY_MAX / 8 + 1] = {0};
     if (ioctl(keys, EVIOCGKEY(sizeof down), down) < 0) return -1;
-    for (size_t i = 0; i < sizeof down; ++i) if (down[i]) return BLOCKED;
-    return 0;
+    return held_mask(down);
 }
 
-struct gate { int sample; uint32_t since; bool armed; };
+struct gate { int sample; uint32_t since, repeat_ms; bool armed; };
 static struct gate gate;
 
 static enum key edge(struct gate *g, int sample, uint32_t now, bool event) {
@@ -152,12 +177,25 @@ static enum key edge(struct gate *g, int sample, uint32_t now, bool event) {
         if ((sample & (sample - 1)) || (sample && g->sample)) g->armed = false; /* chord or rollover */
         g->sample = sample;
         g->since = now;
+        g->repeat_ms = 0;
     }
+    uint32_t elapsed = now - g->since;
     if (!sample) {
-        if (now - g->since >= RELEASE_MS) g->armed = true;
-    } else if (g->armed && (event || now - g->since >= PRESS_MS)) {
+        if (elapsed >= RELEASE_MS) g->armed = true;
+    } else if ((g->armed && (event || elapsed >= PRESS_MS)) ||
+               (g->repeat_ms && elapsed >= g->repeat_ms)) {
         g->armed = false;
-        for (int i = 0; i < BUTTONS; ++i) if (sample == (1 << i)) return buttons[i].action;
+        for (int i = 0; i < BUTTONS; ++i) {
+            if (sample != (1 << i)) continue;
+            enum key action = buttons[i].action;
+            if (action == NAV_PREV || action == NAV_NEXT) {
+                /* x2000_key already waited for a hold. Start each interval
+                 * from this move, never catch up after a slow redraw. */
+                g->repeat_ms = event || g->repeat_ms ? STEP_MS : HOLD_MS;
+                g->since = now;
+            }
+            return action;
+        }
     }
     return NAV_NONE;
 }

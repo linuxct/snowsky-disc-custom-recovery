@@ -23,6 +23,7 @@
 #define GUARD "guard"
 #define PROBE "<6>[    0.6] ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n"
 static const char *probe = PROBE;
+static const char *strength = "7\n";
 static char partitions[] =
     "dev:    size   erasesize  name\n"
     "mtd0: 00200000 00020000 \"uboot\"\n"
@@ -43,14 +44,18 @@ static enum fault {
 static unsigned erases, programs, reads, power_checks, state_checks;
 
 static int test_log(int action, char *out, int size) {
+    if (!probe) { errno = EPERM; return -1; }
     assert(action == 3 && strlen(probe) < (size_t)size);
     strcpy(out, probe);
+    if (out[0] == '!') out[0] = 0;
     return (int)strlen(probe);
 }
 
 static FILE *test_fopen(const char *path, const char *mode) {
     assert(mode[0] == 'r');
     if (!strcmp(path, "/proc/mtd")) return fmemopen(partitions, strlen(partitions), "r");
+    if (!strcmp(path, "/sys/class/mtd/mtd0/ecc_strength"))
+        return strength ? fmemopen((void *)strength, strlen(strength), "r") : NULL;
     static const unsigned offsets[] = {0, 2, 10, 138, 146, 171, 172, 173};
     unsigned n;
     int end = 0;
@@ -66,7 +71,8 @@ static int test_open(const char *path, int flags, ...) {
         return RAW_FD;
     }
     if (!strcmp(path, "/tmp/.disc-spl-unsafe")) path = GUARD;
-    assert(!strcmp(path, GUARD) || !strcmp(path, CARD) || !strcmp(path, CARD "/stock-spl.bin"));
+    assert(!strcmp(path, GUARD) || !strcmp(path, CARD) || !strcmp(path, CARD "/stock-spl.bin") ||
+           !strcmp(path, CARD "/custom-spl.bin"));
     if (flags & O_CREAT) assert((flags & O_EXCL) && !(flags & O_TRUNC));
     return open(path, flags, 0600);
 }
@@ -178,16 +184,25 @@ static void reset(enum fault which) {
 static void gates(void) {
     memcpy(boot, "123456789", 9);
     assert(crc7(0, 9) == 0x75);
-    assert(known_chip());
-    probe = "";
-    assert(!known_chip());
+    assert(!check_nand_profile());
     probe = PROBE PROBE;
-    assert(!known_chip());
-    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
-    assert(!known_chip());
+    assert(!check_nand_profile());
+    probe = PROBE "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    probe = "!message\n<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
     probe = "<14>userspace: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n";
-    assert(!known_chip());
-    probe = PROBE;
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x92";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    probe = "";
+    strength = NULL;
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    strength = "3\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    strength = "7\n";
+    assert(!check_nand_profile());
+    probe = "<6>early probe already rotated out\n";
     assert(layout_matches());
     char *name = strstr(partitions, "uboot");
     *name = 'x';
@@ -213,11 +228,17 @@ static void transactions(void) {
     enum boot_image live;
     assert(!spl_review(&live) && live == BOOT_STOCK);
     assert(spl_apply(BOOT_CUSTOM) && !erases);
+    unsigned char sha[SHA_LEN], verified[SHA_LEN];
+    assert(spl_review_backup(sha));
+    assert(!spl_backup(&live, sha) && live == BOOT_STOCK && !erases);
+    assert(!spl_review_backup(verified) && !memcmp(sha, verified, SHA_LEN));
+    assert(!spl_backup(&live, sha) && !unlink(BOOT_BACKUP));
     assert(!symlink("absent", BOOT_BACKUP));
     assert(spl_apply(BOOT_STOCK) && !erases);
     assert(!unlink(BOOT_BACKUP));
     int fd = open(BOOT_BACKUP, O_WRONLY | O_CREAT | O_EXCL, 0600);
     assert(fd >= 0 && write(fd, "keep", 4) == 4 && !close(fd));
+    assert(spl_backup(&live, sha) && spl_review_backup(sha) && !erases);
     assert(spl_apply(BOOT_STOCK) && !erases);
     char bytes[8];
     fd = open(BOOT_BACKUP, O_RDONLY);
@@ -229,10 +250,19 @@ static void transactions(void) {
         assert(!unlink(BOOT_BACKUP));
     }
     reset(NONE);
+    probe = NULL; /* Restricted kernel log: rely on the live MTD profile. */
     assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
     assert(!rename(BOOT_BACKUP, "saved"));
+    probe = PROBE PROBE; /* Matching re-probe on resume is not a conflict. */
     assert(!spl_review(&live) && live == BOOT_CUSTOM);
     assert(spl_apply(BOOT_STOCK) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(!spl_backup(&live, sha) && live == BOOT_CUSTOM && memcmp(sha, verified, SHA_LEN));
+    assert(spl_review_backup(sha));
+    /* Swapping in the genuine custom image under the approved filename
+     * is still not authorization to restore it. */
+    assert(!rename(CUSTOM_BACKUP, BOOT_BACKUP));
+    assert(spl_review_backup(sha) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(!unlink(BOOT_BACKUP));
     assert(!rename("saved", BOOT_BACKUP));
     erases = 0;
     assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());

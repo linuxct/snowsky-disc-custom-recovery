@@ -15,6 +15,7 @@
 #include "custom-spl.h"
 
 #define BOOT_BACKUP CARD "/stock-spl.bin"
+#define CUSTOM_BACKUP CARD "/custom-spl.bin"
 #define ERASE_GUARD "/tmp/.disc-spl-unsafe"
 #define PAGE_BYTES 2048u
 #define OOB_BYTES 64u
@@ -24,27 +25,48 @@ _Static_assert(BLOCK_SIZE_BYTES == 64 * PAGE_BYTES, "DISC eraseblock");
 _Static_assert(sizeof custom_spl_patch == 0x2a0c - 0x2940, "DISC selector");
 static unsigned char boot[2 * MIB];
 
-/* The 2.73 recovery kernel's Ingenic SFC NAND probe emits this dev_info
- * on successful identification. MTD itself doesn't export the JEDEC ID.
- * Read the kernel log non-destructively; a lost or ambiguous probe is not
- * authority to erase. Never take over the controller from Linux. */
-static int known_chip(void) {
+/* Linux, unlike the USB writer, uses the bound driver's NAND operations.
+ * Its probe can run again on resume, and early messages can leave the ring.
+ * A conflicting ID is a veto, not an excuse to fall back to geometry. */
+static const char *check_nand_profile(void) {
     enum { READ_ALL = 3 };
     char *log = (char *)boot;
     int n = klogctl(READ_ALL, log, sizeof boot - 1);
-    if (n <= 0 || memchr(log, 0, n)) return 0;
-    log[n] = 0;
-    int found = 0;
-    char *line;
-    while ((line = strsep(&log, "\n"))) {
-        char *id = strstr(line, "Found Supported device, id_manufactory = ");
-        if (!id) continue;
-        if (found || strncmp(line, "<6>", 3) || !log ||
-            strcmp(id, "Found Supported device, id_manufactory = 0xc8, id_device = 0x92"))
-            return 0;
-        found = 1;
+    unsigned matches = 0;
+    if (n > 0) {
+        /* An unrelated binary message must not hide a later conflicting ID. */
+        for (int i = 0; i < n; ++i) if (!log[i]) log[i] = '?';
+        log[n] = 0;
+        char *line;
+        while ((line = strsep(&log, "\n"))) {
+            char *id = strstr(line, "Found Supported device, id_manufactory");
+            if (!id) continue;
+            if (strncmp(line, "<6>", 3) || !log ||
+                strcmp(id, "Found Supported device, id_manufactory = 0xc8, id_device = 0x92")) {
+                fprintf(stderr, "SPL: conflicting NAND probe: %.96s\n", id);
+                return "Unexpected NAND ID";
+            }
+            ++matches;
+        }
     }
-    return found;
+    if (matches) {
+        fprintf(stderr, "SPL: NAND ID c892 (%u kernel probes)\n", matches);
+        return NULL;
+    }
+
+    /* The DISC SFC driver exports ecc_max - 1 (8 - 1 on GD5F2GM7UE).
+     * This is a compatibility check, not a JEDEC ID. Still require the
+     * exact live layout, device geometry, OOB, ECC and full boot digest. */
+    fprintf(stderr, "SPL: no NAND probe in kernel log (bytes=%d errno=%d)\n",
+            n, n < 0 ? errno : 0);
+    FILE *f = fopen("/sys/class/mtd/mtd0/ecc_strength", "re");
+    if (!f) return "Cannot read NAND profile";
+    char value[16] = {0};
+    int ok = fgets(value, sizeof value, f) && !strcmp(value, "7\n") &&
+             fgetc(f) == EOF && !ferror(f);
+    if (fclose(f)) ok = 0;
+    fprintf(stderr, "SPL: MTD ECC strength=%s", *value ? value : "unavailable\n");
+    return ok ? NULL : "Unexpected NAND profile";
 }
 
 /* Match the complete Cloner layout in the live kernel. Neither mtd index
@@ -101,7 +123,7 @@ static int clean_ecc(int fd) {
     return 0;
 }
 
-/* Check the driver's bad-block table AND the C892 markers. The kernel's
+/* Check the driver's bad-block table AND the spare markers. The kernel's
  * in-memory table need not reflect a new marker. No logical boot view. */
 static int good_block(int fd, off_t start) {
     _Static_assert(sizeof start == 8, "MEMGETBADBLOCK requires a 64-bit offset");
@@ -160,7 +182,8 @@ static const char *open_boot(int *fd, int write_access, enum boot_image *install
     *installed = BOOT_UNKNOWN;
     if (spl_unsafe()) return "SPL unsafe - do not reboot";
     if (install_state() != NO_REQUEST) return "OS installation pending";
-    if (!known_chip()) return "Cannot confirm C892 NAND";
+    const char *err = check_nand_profile();
+    if (err) return err;
     if (!layout_matches()) return "Unexpected NAND partitions";
     *fd = open("/dev/mtd0", (write_access ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
     if (*fd < 0 || !boot_node(*fd)) return "Wrong or inaccessible boot device";
@@ -174,29 +197,63 @@ const char *spl_review(enum boot_image *installed) {
     return err;
 }
 
-static const char *save_stock(void) {
-    int fd = open(BOOT_BACKUP, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return errno == EEXIST ? NULL : "Cannot create stock-spl.bin";
+static const char *save_spl(const char *path) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return errno == EEXIST ? NULL : "Cannot create SPL backup";
     int ok = write(fd, boot, sizeof boot) == sizeof boot && !fsync(fd);
-    if (close(fd) || !ok) return "Cannot save stock-spl.bin";
+    if (close(fd) || !ok) {
+        unlink(path);
+        return "Cannot save SPL backup";
+    }
     fd = open(CARD, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return "Cannot open SD card";
     ok = !fsync(fd) && !syncfs(fd);
     return close(fd) || !ok ? "Cannot sync SD card" : NULL;
 }
 
+static const char *open_spl_copy(struct image *copy, enum boot_image source) {
+    int stock = source == BOOT_STOCK;
+    if (image_open(copy, stock ? BOOT_BACKUP : CUSTOM_BACKUP, sizeof boot))
+        return stock ? "Need stock-spl.bin on SD" : "Cannot read custom-spl.bin";
+    char hex[65];
+    sha_text(copy->sha, hex);
+    if (copy->size != sizeof boot || strcmp(hex, stock ? STOCK_BOOT_SHA : CUSTOM_BOOT_SHA)) {
+        close(copy->fd);
+        return stock ? "Invalid stock-spl.bin" : "Invalid custom-spl.bin";
+    }
+    return NULL;
+}
+
+static const char *verify_spl_copy(enum boot_image source, unsigned char sha[SHA_LEN]) {
+    struct image copy;
+    const char *err = open_spl_copy(&copy, source);
+    if (err) return err;
+    memcpy(sha, copy.sha, SHA_LEN);
+    return close(copy.fd) ? "Cannot close SPL backup" : NULL;
+}
+
+const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]) {
+    const char *err = check_power();
+    if (!err) err = spl_review(installed);
+    if (!err) err = save_spl(*installed == BOOT_STOCK ? BOOT_BACKUP : CUSTOM_BACKUP);
+    if (!err) err = verify_spl_copy(*installed, sha);
+    return err;
+}
+
+const char *spl_review_backup(unsigned char sha[SHA_LEN]) {
+    return verify_spl_copy(BOOT_STOCK, sha);
+}
+
 /* Never accept a replacement SPL from the card. Only the exact original
  * full mtd0 is a rescue copy, including when a backup already existed. */
 static const char *prepare(int fd, enum boot_image expected) {
-    const char *err = expected == BOOT_STOCK ? save_stock() : NULL;
+    const char *err = expected == BOOT_STOCK ? save_spl(BOOT_BACKUP) : NULL;
     if (err) return err;
     struct image stock;
-    if (image_open(&stock, BOOT_BACKUP, sizeof boot)) return "Need stock-spl.bin on SD";
-    char hex[65];
-    sha_text(stock.sha, hex);
-    if (stock.size != sizeof boot || strcmp(hex, STOCK_BOOT_SHA)) err = "Invalid stock-spl.bin";
+    err = open_spl_copy(&stock, BOOT_STOCK);
+    if (err) return err;
     enum boot_image live;
-    if (!err) err = read_boot(fd, &live);
+    err = read_boot(fd, &live);
     if (!err && live != expected) err = "SPL changed since approval";
     if (!err && expected == BOOT_CUSTOM) err = image_read_block(&stock, 0, boot);
     if (close(stock.fd) && !err) err = "Cannot close SPL backup";

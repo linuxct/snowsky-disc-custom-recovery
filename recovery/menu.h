@@ -27,6 +27,7 @@ enum operation {
 };
 struct job {
     enum operation op;
+    enum backup_target target;
     const char *file;
     int restore;
     unsigned char sha[SHA_LEN];

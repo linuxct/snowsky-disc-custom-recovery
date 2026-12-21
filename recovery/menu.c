@@ -44,14 +44,30 @@ static void show_log(void) {
 }
 
 static void backup(void) {
-    if (!confirm("Backup", "Save MainOS to SD", "Keep the card inserted",
-                 NULL, "Save backup", BACKUP_ICON)) return;
-    struct job job = {.op = SAVE};
+    const struct page choices = {.title = "Backup", .message = "Select a partition",
+        .row = {"MainOS", "Recovery", "SPL", "Userdata", "Back"},
+        .icon = {INSTALL_ICON, RESTORE_ICON, SPL_ICON, SD_CARD_ICON, BACK_ICON},
+        .count = BACKUP_COUNT + 1, .icon_column = 1};
+    int target = choose(&choices, BACKUP_MAIN);
+    if (target == BACKUP_COUNT) return;
+    char prompt[48];
+    snprintf(prompt, sizeof prompt, "Save %s to SD", choices.row[target]);
+    const char *warning = "Keep the card inserted";
+    if (target == BACKUP_USERDATA) warning = "Contains private data\nBackup only · no restore";
+    if (target == BACKUP_RECOVERY) warning = "Backup only · no restore";
+    if (target == BACKUP_SPL) warning = "Only stock SPL can be restored";
+    if (!confirm("Backup", prompt, warning, NULL, "Save backup", BACKUP_ICON)) return;
+    struct job job = {.op = SAVE, .target = target};
     const char *err = perform(&job, "Backing up");
     if (err) { notice("Backup failed", err, NULL, 1); return; }
     char digest[65];
     sha_text(job.sha, digest);
-    notice("Backup verified", "SD/mainos-backups", digest, 0);
+    const char *location = "SD/mainos-backups";
+    if (target == BACKUP_RECOVERY) location = "SD/recovery-backups";
+    if (target == BACKUP_SPL) location = job.installed == BOOT_STOCK ?
+        "SD/stock-spl.bin" : "SD/custom-spl.bin";
+    if (target == BACKUP_USERDATA) location = "SD/userdata-backups";
+    notice("Backup verified", location, digest, 0);
 }
 
 static const char *flash(struct job *job) {
@@ -144,7 +160,7 @@ static void custom_spl_status(const char *title) {
 }
 
 static void bootloader(int restore) {
-    struct job job = {.op = CHECK_SPL};
+    struct job job = {.op = CHECK_SPL, .restore = restore};
     const char *err = perform(&job, "Checking SPL");
     if (err) { notice("SPL unavailable", err, NULL, 1); return; }
     if (job.installed == (restore ? BOOT_STOCK : BOOT_CUSTOM)) {
@@ -165,9 +181,11 @@ static void bootloader(int restore) {
         };
         if (choose(&about, 0) != 1) return;
     }
+    char digest[65];
+    if (restore) sha_text(job.sha, digest);
     if (!confirm(restore ? "Restore SPL" : "Custom SPL",
-                 restore ? "Remove Custom SPL" : "Replace the stock SPL?",
-                 "Power loss can prevent boot", NULL,
+                 restore ? "SD/stock-spl.bin" : "Replace the stock SPL?",
+                 "Power loss can prevent boot", restore ? digest : NULL,
                  restore ? "Restore stock SPL" : "Install Custom SPL", CHECK_ICON)) return;
     job.op = CHANGE_SPL;
     err = perform(&job, "Writing SPL");
@@ -274,8 +292,17 @@ void recovery_menu(const char *lock_error) {
         focus = choose(&home, focus);
         const char *err = NULL;
         switch (focus) {
-        case 0: case 2: err = select_image(focus == 2); break;
+        case 0: err = select_image(0); break;
         case 1: backup(); break;
+        case 2: {
+            const struct page choices = {.title = "Restore", .message = "Select a partition",
+                .row = {"MainOS", "Stock SPL", "Back"}, .count = 3, .icon_column = 1,
+                .icon = {INSTALL_ICON, SPL_ICON, BACK_ICON}};
+            int target = choose(&choices, 0);
+            if (target == 0) err = select_image(1);
+            else if (target == 1) bootloader(1);
+            break;
+        }
         case 3: bootloader(0); break;
         case 4: advanced(); break;
         case 5: {

@@ -95,6 +95,52 @@ static void save(const char *path, const void *buf, size_t size) {
 }
 
 static unsigned char sample[BLOCK_SIZE_BYTES], recovery_image[BLOCK_SIZE_BYTES];
+static int unstable, archived;
+const char *read_recovery(struct snapshot *out) {
+    return snapshot_append(out, recovery_image, sizeof recovery_image);
+}
+
+const char *read_userdata(struct snapshot *out) {
+    unsigned char b = unstable && ++archived == 2 ? 2 : 1;
+    const char *err = snapshot_append(out, "data", 4);
+    return err ? err : snapshot_append(out, &b, 1);
+}
+
+static void archives(void) {
+    unsigned char sha[SHA_LEN];
+    struct snapshot bounded = {.limit = 4, .fd = -1};
+    assert(snapshot_append(&bounded, "large", 5));
+    assert(archive_backup(BACKUP_SPL, sha) && archive_backup(BACKUP_MAIN, sha));
+    low_power = 1;
+    assert(archive_backup(BACKUP_USERDATA, sha));
+    low_power = 0;
+    assert(!symlink("../state", CARD "/userdata-backups"));
+    assert(archive_backup(BACKUP_USERDATA, sha) && !unlink(CARD "/userdata-backups"));
+    unstable = 1;
+    assert(archive_backup(BACKUP_USERDATA, sha));
+    assert(!rmdir(CARD "/userdata-backups")); /* No partial archive, even hidden. */
+    unstable = 0;
+    assert(!archive_backup(BACKUP_USERDATA, sha));
+    char hex[65], path[128];
+    sha_text(sha, hex);
+    snprintf(path, sizeof path, CARD "/userdata-backups/%s.ubifs", hex);
+    int fd = open(path, O_RDONLY);
+    char bytes[8];
+    assert(fd >= 0 && read(fd, bytes, sizeof bytes) == 5 && !memcmp(bytes, "data\1", 5) && !close(fd));
+    assert(os_review(path + sizeof CARD, 1, sha));
+    assert(!archive_backup(BACKUP_USERDATA, sha));
+    save(path, "keep", 4);
+    assert(archive_backup(BACKUP_USERDATA, sha));
+    fd = open(path, O_RDONLY);
+    assert(fd >= 0 && read(fd, bytes, sizeof bytes) == 4 && !memcmp(bytes, "keep", 4) && !close(fd));
+    assert(!archive_backup(BACKUP_RECOVERY, sha));
+    sha_text(sha, hex);
+    snprintf(path, sizeof path, CARD "/recovery-backups/%s.squashfs", hex);
+    assert(!access(path, F_OK) && os_review(path + sizeof CARD, 1, sha));
+    assert(os_review(path + sizeof CARD, 0, sha));
+    assert(!erases && !recovery && !selector.open && !system_slot.open);
+}
+
 #define TAG (BLOCK_SIZE_BYTES - 1)
 static void payload(unsigned char *buf, unsigned char tag) {
     memcpy(buf, sample, sizeof sample);
@@ -135,6 +181,7 @@ int main(void) {
     char dir[] = "/tmp/disc-actions-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir) && !mkdir(CARD, 0700) && !mkdir(STATE_DIR, 0700));
     unsigned char a[SHA_LEN], b[SHA_LEN], c[SHA_LEN], sha[SHA_LEN];
+    archives();
     payload(installed, 'A');
     payload(incoming, 'C');
     save(OTHER, incoming, sizeof incoming);
@@ -196,6 +243,7 @@ int main(void) {
     assert(main_backup_sha(sha) && !memcmp(sha, a, SHA_LEN));
     int before = digests;
     assert(os_backup(sha) && os_boot_main() && os_auto(mounted));
+    assert(archive_backup(BACKUP_USERDATA, sha) && archive_backup(BACKUP_RECOVERY, sha));
     interrupted = 0;
     assert(!unlink(SOURCE) && !link(OTHER, SOURCE));
     assert(os_retry() && erases == 1 && recovery);

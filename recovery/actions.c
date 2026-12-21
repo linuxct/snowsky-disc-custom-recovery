@@ -4,6 +4,7 @@
 #include "session.c"
 #include "actions.h"
 #include "card.h"
+#include "snapshot.h"
 
 #define SNAPSHOT_PREFIX (&(MAIN_BACKUPS "/")[sizeof CARD])
 
@@ -89,6 +90,92 @@ const char *os_backup(unsigned char sha[SHA_LEN]) {
     nand_close(target);
     if (!err) memcpy(sha, req.backup_sha, SHA_LEN);
     return err;
+}
+
+/* Archive-only sources have no corresponding write operation. Read them
+ * twice: once for identity, once for the copy (or to check stability when
+ * reusing a snapshot). Never buffer a partition in RAM. */
+struct snapshot {
+    hash_ctx *hash;
+    size_t size, limit;
+    int fd;
+};
+
+const char *snapshot_append(struct snapshot *out, const void *buf, size_t size) {
+    if (size > out->limit - out->size) return "Partition exceeds backup limit";
+    if (hash_update(out->hash, buf, size)) return "Cannot hash backup";
+    out->size += size;
+    if (out->fd >= 0) {
+        const unsigned char *p = buf;
+        while (size) {
+            ssize_t n = write(out->fd, p, size);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return "Cannot write SD backup";
+            p += n;
+            size -= n;
+        }
+    }
+    return NULL;
+}
+
+static const char *archive_pass(enum backup_target target, struct snapshot *out,
+                                unsigned char sha[SHA_LEN]) {
+    out->hash = hash_begin();
+    if (!out->hash) return "Cannot start backup hash";
+    out->size = 0;
+    const char *err = target == BACKUP_RECOVERY ? read_recovery(out) : read_userdata(out);
+    if (hash_end(out->hash, err ? NULL : sha) && !err) return "Cannot hash backup";
+    return !err && !out->size ? "Empty backup" : err;
+}
+
+static const char *verify_archive(const char *path, size_t size, const unsigned char sha[SHA_LEN]) {
+    struct image saved;
+    const char *err = image_open(&saved, path, size);
+    if (err) return err;
+    if (saved.size != size || memcmp(saved.sha, sha, SHA_LEN)) err = "Backup SHA-256 mismatch";
+    close(saved.fd);
+    return err;
+}
+
+const char *archive_backup(enum backup_target target, unsigned char sha[SHA_LEN]) {
+    if (target != BACKUP_RECOVERY && target != BACKUP_USERDATA) return "Invalid backup target";
+    if (install_state() != NO_REQUEST) return "OS installation pending";
+    const char *err = check_power();
+    if (err) return err;
+    int recovery = target == BACKUP_RECOVERY;
+    const char *dir = recovery ? CARD "/recovery-backups" : CARD "/userdata-backups";
+    struct stat st, root;
+    if ((mkdir(dir, 0700) && errno != EEXIST) || lstat(dir, &st) || !S_ISDIR(st.st_mode) ||
+        lstat(CARD, &root) || root.st_dev != st.st_dev) return "Invalid backup folder";
+
+    struct snapshot out = {.fd = -1, .limit = (recovery ? 25u : 83u) * 1024 * 1024};
+    err = archive_pass(target, &out, sha);
+    if (err) return err;
+    size_t size = out.size;
+    char hex[65], path[sizeof CARD + 96], tmp[sizeof CARD + 48];
+    sha_text(sha, hex);
+    snprintf(path, sizeof path, "%s/%s.%s", dir, hex, recovery ? "squashfs" : "ubifs");
+    fprintf(stderr, "Backup %s: %zu bytes, %s\n", recovery ? "Recovery" : "Userdata", size, path);
+    if (lstat(path, &st)) {
+        if (errno != ENOENT) return "Cannot check backup";
+        snprintf(tmp, sizeof tmp, "%s/.saving-XXXXXX", dir);
+        out.fd = mkstemp(tmp);
+        if (out.fd < 0) return "Cannot create SD backup";
+    }
+    unsigned char second[SHA_LEN];
+    err = archive_pass(target, &out, second);
+    if (!err && (out.size != size || memcmp(sha, second, SHA_LEN))) err = "Source changed during backup";
+    if (out.fd >= 0) {
+        if (durable_close(out.fd) && !err) err = "Cannot sync SD backup";
+        if (!err) err = verify_archive(tmp, size, sha);
+        if (err || publish_backup(tmp, path)) {
+            if (!err && errno != EEXIST) err = "Cannot save SD backup";
+            unlink(tmp);
+        }
+    }
+    if (err) return err;
+    if (flush_dir(dir) || flush_dir(CARD)) return "Cannot sync SD card";
+    return verify_archive(path, size, sha);
 }
 
 static const char *select_slot(struct nand *ota, int recovery) {

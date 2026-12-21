@@ -90,7 +90,7 @@ const char *perform(struct job *job, const char *title) {
     const char *activity = "Verifying storage";
     switch (job->op) {
     case AUTO: case APPLY: case RETRY: activity = "Checking and writing MainOS"; break;
-    case SAVE: activity = "Saving MainOS to SD"; break;
+    case SAVE: activity = "Saving and verifying on SD"; break;
     case CHECK_SPL: case CHANGE_SPL: activity = "Verifying SPL"; break;
     case REVIEW: activity = "Reading SHA-256"; break;
     case BOOT_MAIN: case BOOT_RECOVERY: activity = "Checking boot selection"; break;

@@ -114,14 +114,22 @@ const char *run_job(struct job *job) {
     if (spl_unsafe()) return "SPL not verified";
     const char *err = eject_card();
     if (err) return err;
-    if (job->op == CHECK_SPL) return spl_review(&job->installed);
     if (job->op == BOOT_MAIN) return os_boot_main();
     if (job->op == BOOT_RECOVERY) return os_boot_recovery();
-    if (job->op == AUTO) err = os_auto(mount_log);
+    if (job->op == CHECK_SPL) {
+        (void)mount_log(); /* A read-only check can still run without an SD card. */
+        err = spl_review(&job->installed);
+        if (!err && job->restore && job->installed == BOOT_CUSTOM)
+            err = spl_review_backup(job->sha);
+    } else if (job->op == AUTO) err = os_auto(mount_log);
     else if (!(err = mount_log())) {
         switch (job->op) {
         case RETRY: err = os_retry(); break;
-        case SAVE: err = os_backup(job->sha); break;
+        case SAVE:
+            if (job->target == BACKUP_MAIN) err = os_backup(job->sha);
+            else if (job->target == BACKUP_SPL) err = spl_backup(&job->installed, job->sha);
+            else err = archive_backup(job->target, job->sha);
+            break;
         case REVIEW: err = os_review(job->file, job->restore, job->sha); break;
         case APPLY: err = os_apply(job->file, job->restore, job->sha); break;
         case CHANGE_SPL: err = spl_apply(job->installed); break;

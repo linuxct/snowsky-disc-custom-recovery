@@ -15,8 +15,9 @@ UIFLAGS := -I$(SDK)/lvgl/include -I$(SDK)/lvgl/include/lvgl/src -I$(SDK)/freetyp
            -DMAKE_SCREEN_RESOLUTION=2 -DMAKE_FBIO_WAITFORVSYNC -DLV_MAKE_BY_MIPS
 RLIBS := $(R)/liblvgl.a $(R)/ft/libfreetype.a
 RLINK := -pthread -Wl,--gc-sections,-rpath-link,$(R)/runtime/lib -L$(R)/runtime/usr/lib -l:libcrypto.so.1.1 -lm -ldl
-ENGINE_SRC := $(ENG)/nand.c $(ENG)/gpio.c $(ENG)/squash.c
-RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c
+ENGINE_SRC := $(ENG)/gpio.c $(ENG)/squash.c
+RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c \
+        recovery/recovery_image.c recovery/userdata.c
 LZO := .build/lzo-2.10
 INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
 LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
@@ -83,7 +84,7 @@ $(R)/package.h: $(RECOVERY) $(STOCK)
 $(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h $(R)/package.h $(R)/inputs recovery/recovery.mk
 	$(CC) $(ABI) $(RFLAGS) -s $< $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
 
-HOST_TESTS := $(addprefix $(R)/test_,input actions storage linux_spl slot nand power image)
+HOST_TESTS := $(addprefix $(R)/test_,input actions storage linux_spl slot nand power image recovery_image userdata)
 HOSTLINK := -Wl,--gc-sections -lcrypto
 
 $(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
@@ -91,6 +92,9 @@ $(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
 
 $(R)/test_actions: tests/test_actions.c recovery/actions.c $(RHEAD) $(R)/inputs $(INSPECT)
 	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_recovery_image $(R)/test_userdata: $(R)/test_%: tests/test_%.c recovery/%.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
