@@ -10,6 +10,8 @@ The owner confirmed both live screens on the DISC: MAIN released and REC with PL
 
 On one DISC the owner confirmed the `ac07fdb` RAM test (`--test-ui`): the scripted menus ran and the packaged Recovery UI then displayed **Recovery locked / Userdata not mounted / No writes allowed**. This is the expected result with userdata deliberately offline. It verifies startup and rendering on the original Recovery kernel without a backlight sysfs node, not physical button navigation, normal cold boot, or an installation. The RAM test does not replace the installed Recovery.
 
+The Recovery filesystem containing that same `ac07fdb` launcher, UI and fonts was installed through mask ROM on one DISC. All 200 blocks matched on independent readback after 86 verified block writes. One block required ECC correction on the final read and agreed across two physical reads. The SPL, Recovery kernel and boot selection were unchanged. Readback is not proof of cold boot or button navigation.
+
 ## Test checkpoints
 
 - Every turn that tests changes, sanitize, verify, commit the tested source and push to `git@github.com:linuxct/snowsky-disc-custom-recovery.git`. Check the destination and report the pushed revision. Do not force-push, publish unrelated edits, or make empty commits for reruns.
