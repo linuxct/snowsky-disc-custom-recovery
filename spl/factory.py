@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import stat
 import sys
-from zipimport import zipimporter
 
 SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/factory-play.bin'
 MTD0_SIZE = 2 << 20
@@ -81,12 +80,7 @@ def main(argv=None):
     parser.add_argument('--output', type=Path, help='new private analysis file (default: in memory only)')
     args = parser.parse_args(argv)
     image = read_dump(args.dump)
-    # The release is a standalone Python zipapp, not a boot image.
-    if __spec__ and isinstance(__spec__.loader, zipimporter):
-        selector = __spec__.loader.get_data('factory-play.bin')
-    else:
-        selector = SELECTOR.read_bytes()
-    candidate = patch(image, selector)
+    candidate = patch(image, SELECTOR.read_bytes())
     if candidate is None:
         print('Known PLAY selector already present. No output written.')
         return

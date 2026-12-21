@@ -73,7 +73,7 @@ jobs:
           compression-level: 0
           path: |
             .build/dist/recovery-rootfs.squashfs
-            .build/dist/disc-play-spl.pyz
+            .build/dist/factory-play.bin
             .build/dist/build-info.txt
             .build/dist/SHA256SUMS
 
@@ -110,10 +110,10 @@ jobs:
           cat > notes.md <<'NOTES'
           **Recovery** — `recovery-rootfs.squashfs` is the raw Recovery filesystem, not a MainOS image or an OTA ZIP. It uses the original Recovery kernel. The optional PLAY patch is already built into its **Install Recovery menu** action.
 
-          **PLAY patch** — `disc-play-spl.pyz` is an offline Python patcher, not a flashable bootloader. Run `python3 disc-play-spl.pyz original-spl.bin` to check a private 2 MiB stock SPL dump without writing anything. Unknown builds are refused.
+          **PLAY patch** — `factory-play.bin` is the exact 204-byte selector embedded in Recovery. It is not a complete SPL. **Do not flash it directly.** Recovery applies it internally to a verified stock SPL and updates the CRCs. No separate patch file is needed on the SD card.
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "DISC Custom Recovery $tag" --notes-file notes.md \
-            recovery-rootfs.squashfs disc-play-spl.pyz build-info.txt SHA256SUMS
+            recovery-rootfs.squashfs factory-play.bin build-info.txt SHA256SUMS

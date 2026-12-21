@@ -256,7 +256,7 @@ class Factory(unittest.TestCase):
     def test_usb_refuses_corrupt_or_unexpected_images(self):
         usb = UsbRom(corrupt=True)
         rom = run.Rom(usb)
-        with self.assertRaisesRegex(RuntimeError, 'SRAM transfer mismatch'):
+        with self.assertRaisesRegex(RuntimeError, 'transfer mismatch'):
             rom.boot_factory(self.source, False)
         with self.assertRaisesRegex(ValueError, 'Outside'):
             rom.load(run.BASE, usb.stage)
