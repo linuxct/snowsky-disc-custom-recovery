@@ -168,7 +168,7 @@ static const char *failed(enum install_state state, const char *error) {
     int untouched = state == READY || state == CHECKING;
     struct page p = {.title = "Install failed", .message = error, .error = 1,
                      .warning = untouched ? "MainOS unchanged" : "MainOS incomplete",
-                     .row = {"Retry", "Install image", "Restore", "View log"}, .count = 4,
+                     .row = {"Retry", "Choose image", "Restore", "View log"}, .count = 4,
                      .footer = card_mounted() ? "Keep SD inserted" : "Safe to remove SD"};
     if (untouched) p.row[p.count++] = "Boot MainOS";
     switch (choose(&p, 0)) {
