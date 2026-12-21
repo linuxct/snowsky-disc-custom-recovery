@@ -5,6 +5,9 @@ ENG := .build/engine
 SDK := .build/fiio-sdk/third_party
 DRIVERS := $(SDK)/lv_drivers
 STOCK ?= .build/stock-recovery.squashfs
+STOCK_SHA := 73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780
+OTA := https://github.com/linuxct/snowsky-disc-firmware-archive/releases/download/2.73/SNOWSKY_DISC_update_20261216_v273.zip
+OTA_SHA := cc75c060eb98621f8754c0413e037420b20b49df201f507476dab5ab293640c0
 RECOVERY := recovery/recovery-rootfs.squashfs
 ABI := -EL -march=mips32r2 -mabi=32 -mhard-float -mfp64 -mnan=2008
 RFLAGS := -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Os -ffunction-sections -fdata-sections -Irecovery -I$(ENG) -I$(R)
@@ -25,6 +28,16 @@ $(R)/inputs: recovery/inputs.sh
 	bash $<
 	touch $@
 
+# Same encrypted FiiO OTA and pinned extractor as the installer. Never fetch
+# into a caller-supplied STOCK path or replace a local stock image.
+.build/stock-recovery.squashfs: | $(R)/inputs
+	set -e; tmp=$$(mktemp -d .build/ota.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	curl -fsSL "$(OTA)" -o "$$tmp/ota.zip"; \
+	echo "$(OTA_SHA)  $$tmp/ota.zip" | sha256sum -c -; \
+	python3 .build/installer-source/extract_recovery.py "$$tmp/ota.zip" -o "$$tmp/stock"; \
+	echo "$(STOCK_SHA)  $$tmp/stock" | sha256sum -c -; \
+	mv "$$tmp/stock" "$@"
+
 $(R)/play.h: $(SPL_DIR)/factory-play.bin spl/factory.py recovery/selector.py
 	mkdir -p $(@D)
 	PYTHONPATH=. python3 recovery/selector.py > $@
@@ -41,7 +54,7 @@ $(R)/ft/libfreetype.a: $(R)/inputs recovery/recovery.mk
 	+$(MAKE) -s -C $(R)/ft freetype
 
 $(R)/runtime/.ready: $(STOCK) recovery/recovery.mk
-	echo '73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780  $(STOCK)' | sha256sum -c -
+	echo '$(STOCK_SHA)  $(STOCK)' | sha256sum -c -
 	mkdir -p $(@D)
 	unsquashfs -no-progress -f -d $(@D) $< lib usr/lib/libcrypto.so.1.1 >/dev/null
 	touch $@
@@ -117,3 +130,13 @@ recovery-ram-test: recovery-ui-test $(UI_PROBES)
 recovery-test: $(HOST_TESTS) recovery-ui-test
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
 	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
+
+# Build from public inputs only. No user boot dumps, flash tools or test
+# binaries belong in the download. The Recovery image embeds the same selector.
+.PHONY: release
+release: recovery-test spl-test recovery-usb-test
+	echo '$(STOCK_SHA)  $(STOCK)' | sha256sum -c -
+	readelf -h $(R)/recovery-ui | grep -F 'little endian'
+	readelf -h $(R)/recovery-ui | grep -F 'nan2008, o32, mips32r2'
+	readelf -l $(R)/recovery-ui | grep -F '/lib/ld-linux-mipsn8.so.1'
+	python3 release.py "$(OTA)" "$(OTA_SHA)" "$(STOCK_SHA)"
