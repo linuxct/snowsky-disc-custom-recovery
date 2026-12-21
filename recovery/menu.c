@@ -19,31 +19,6 @@ static int confirm(const char *title, const char *message, const char *warning,
     return choose(&p, 0) == 1;
 }
 
-static int browse_log(const char *const *labels, int count) {
-    enum { PER_PAGE = ROWS - 3 };
-    int pages = (count + PER_PAGE - 1) / PER_PAGE;
-    int number = pages - 1;
-    for (;;) {
-        char position[40];
-        snprintf(position, sizeof position, "Page %d of %d", number + 1, pages);
-        struct page p = {.title = "Recovery log", .message = position};
-        int start = number * PER_PAGE;
-        int n = count - start < PER_PAGE ? count - start : PER_PAGE;
-        for (int i = 0; i < n; ++i) p.row[p.count++] = labels[start + i];
-        int next = -1;
-        if (number + 1 < pages) {
-            next = p.count;
-            p.row[p.count++] = "Newer";
-        }
-        if (number) p.row[p.count++] = "Older";
-        p.row[p.count++] = "Back";
-        int pick = choose(&p, n - 1);
-        if (pick < n) return start + pick;
-        if (pick == p.count - 1) return -1;
-        number += pick == next ? 1 : -1;
-    }
-}
-
 static void show_log(void) {
     static char text[8192];
     const char *lines[96];
@@ -61,8 +36,11 @@ static void show_log(void) {
         end = begin;
     }
     if (first == 96) { notice("Recovery log", "Log is empty", NULL, 0); return; }
-    int i = browse_log(lines + first, 96 - first);
-    if (i >= 0) notice("Log entry", lines[first + i], NULL, 0);
+    const struct page log = {.title = "Recovery log", .message = "disc-recovery.log",
+                             .log = lines + first, .count = 1 + 96 - first};
+    int focus = log.count - 1;
+    while ((focus = choose(&log, focus)) != 0)
+        notice("Log entry", log.log[focus - 1], NULL, 0);
 }
 
 static void backup(void) {
@@ -72,7 +50,7 @@ static void backup(void) {
     if (err) { notice("Backup failed", err, NULL, 1); return; }
     char digest[65];
     sha_text(job.sha, digest);
-    notice("Backup verified", "SD / mainos-backups", digest, 0);
+    notice("Backup verified", "SD/mainos-backups", digest, 0);
 }
 
 static const char *flash(struct job *job) {
@@ -176,8 +154,16 @@ static void bootloader(int restore) {
         notice("Stopped", "Unrecognized SPL", NULL, 1);
         return;
     }
+    if (!restore) {
+        const struct page about = {
+            .title = "Custom SPL", .message = "A bootloader patch",
+            .detail = "Hold PLAY at power-on\nto open Recovery even if\nMainOS won't boot.",
+            .row = {"Cancel", "Continue"}, .count = 2, .confirm = 1
+        };
+        if (choose(&about, 0) != 1) return;
+    }
     if (!confirm(restore ? "Restore SPL" : "Custom SPL",
-                 restore ? "Remove Custom SPL" : "Hold PLAY for Recovery",
+                 restore ? "Remove Custom SPL" : "Replace the stock SPL?",
                  "Power loss can prevent boot", NULL,
                  restore ? "Restore stock SPL" : "Install Custom SPL")) return;
     job.op = CHANGE_SPL;

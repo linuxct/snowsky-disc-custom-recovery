@@ -131,18 +131,11 @@ static void icon(lv_event_t *event) {
         STROKE(0, -4, 0, 0);
         STROKE(0, 0, 3, 2);
         break;
-    case 3: /* SPL */
-        STROKE(-7, -7, 7, -7);
-        STROKE(7, -7, 7, 7);
-        STROKE(7, 7, -7, 7);
-        STROKE(-7, 7, -7, -7);
-        for (int i = -4; i <= 4; i += 4) {
-            STROKE(i, -10, i, -7);
-            STROKE(i, 7, i, 10);
-            STROKE(-10, i, -7, i);
-            STROKE(7, i, 10, i);
-        }
-        STROKE(-3, -3, -2, -3);
+    case 3:
+        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
+        STROKE(-2, -4, -2, 4);
+        STROKE(-2, 4, 4, 0);
+        STROKE(-2, -4, 4, 0);
         break;
     case 4:
         for (int i = -1; i <= 1; ++i) {
@@ -196,13 +189,13 @@ static void icon(lv_event_t *event) {
 #undef STROKE
 }
 
-static lv_obj_t *menu_row(int index, int y, int width, int height, int selected) {
+static lv_obj_t *menu_row(int index, int y, int width, int height, int selected, int button) {
     lv_obj_t *row = box(y, width, height);
-    if (selected) {
-        lv_obj_set_style_border_width(row, 2, 0);
-        lv_obj_set_style_border_color(row, lv_color_hex(AMBER), 0);
+    if (selected || button) {
+        lv_obj_set_style_border_width(row, selected ? 2 : 1, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(selected ? AMBER : 0x526378), 0);
         lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(row, lv_color_hex(0x261e10), 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(selected ? 0x261e10 : 0x101a29), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
     }
     lv_obj_add_event_cb(row, select_row, LV_EVENT_CLICKED, (void *)(intptr_t)index);
@@ -244,56 +237,70 @@ static void display_name(char out[DISPLAY_BYTES], const char *name) {
     *out = 0;
 }
 
-static void show_files(const struct page *p, int focus) {
-    enum { VISIBLE = 7 };
-    const char *folder = p->message;
+static void folder_label(const char *folder) {
     const char *last = strrchr(folder, '/');
     char name[DISPLAY_BYTES], location[DISPLAY_BYTES + 16];
     int shorten = strlen(folder) > NAME_MAX;
     if (!shorten) {
         display_name(name, folder);
-        snprintf(location, sizeof location, "SD / %s", name);
+        snprintf(location, sizeof location, "SD/%s", name);
         shorten = last && lv_txt_get_width(location, strlen(location), fonts[SMALL].font,
                                            0, LV_TEXT_FLAG_NONE) > 234;
     }
     if (shorten) {
         display_name(name, last + 1);
-        snprintf(location, sizeof location, "SD / ... / %s", name);
+        snprintf(location, sizeof location, "SD/.../%s", name);
     }
-    label(35, 182, TITLE, GREEN, p->title);
     label(61, 234, SMALL, MUTED, location);
+}
+
+static void show_list(const struct page *p, int focus) {
+    enum { VISIBLE = 7 };
+    const int parent = p->files && *p->message;
+    label(35, 182, TITLE, GREEN, p->title);
+    if (p->files) folder_label(p->message);
+    else label(61, 234, SMALL, MUTED, p->message);
     int visible = p->count < VISIBLE ? p->count : VISIBLE;
     int start = focus - VISIBLE / 2;
     if (start > p->count - visible) start = p->count - visible;
     if (start < 0) start = 0;
-    if (!p->files->count)
+    if (p->files && !p->files->count)
         label(134, 280, BODY, MUTED, p->restore ? "No MainOS backups" : "No .squashfs images");
     for (int i = 0; i < visible; ++i) {
         int index = start + i, selected = index == focus;
         int y = 186 + (2 * i - visible + 1) * 16;
         int distance = y > 180 ? y - 180 : 180 - y;
         int width = 338 - (distance * distance / 128);
-        const struct card_entry *entry = index ? &p->files->entries[index - 1] : NULL;
-        int glyph = !entry ? UP_ICON : entry->folder ? FOLDER_ICON : FILE_ICON;
-        display_name(name, entry ? entry->name : *folder ? ".." : "Back");
-        lv_obj_t *row = menu_row(index, y, width, 31, selected);
-        lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
+        lv_obj_t *row = menu_row(index, y, width, 31, selected, 0);
         lv_obj_add_event_cb(row, swipe, LV_EVENT_GESTURE, NULL);
+        const char *value = parent ? ".." : "Back";
+        char name[DISPLAY_BYTES];
+        if (p->files) {
+            int glyph = UP_ICON;
+            if (index) {
+                const struct card_entry *entry = &p->files->entries[index - 1];
+                glyph = entry->folder ? FOLDER_ICON : FILE_ICON;
+                display_name(name, entry->name);
+                value = name;
+            }
+            lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
+        } else if (index) value = p->log[index - 1];
         enum type face = selected ? SELECTED : distance >= 70 ? SMALL : BODY;
-        lv_obj_t *text = text_box(y, width - 56, face, selected ? AMBER : WHITE, name, 1, selected);
+        lv_obj_t *text = text_box(y, width - (p->files ? 56 : 32), face,
+                                  selected ? AMBER : WHITE, value, 1, selected);
         lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_x(text, 10);
+        if (p->files) lv_obj_set_x(text, 10);
         lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
     }
     char position[40];
-    snprintf(position, sizeof position, "%d / %d", focus, p->files->count);
-    label(316, 180, SMALL, AMBER, focus ? position : *folder ? "Parent folder" : "Back to menu");
+    snprintf(position, sizeof position, "%d / %d", focus, p->count - 1);
+    label(316, 180, SMALL, AMBER, focus ? position : parent ? "Parent folder" : "Back to menu");
 }
 
 void view_show(const struct page *p, int focus) {
     clear();
-    if (p->files) {
-        show_files(p, focus);
+    if (p->files || p->log) {
+        show_list(p, focus);
         lv_refr_now(NULL);
         return;
     }
@@ -315,28 +322,29 @@ void view_show(const struct page *p, int focus) {
         text_box(multiline ? 110 : 74, 266, face, p->error ? WHITE : MUTED,
                  message, multiline ? 3 : 1, 0);
     }
+    if (p->detail) text_box(134, 290, BODY, WHITE, p->detail, 3, 0);
     if (p->warning) label(p->digest ? 98 : 104, 286, BODY, AMBER, p->warning);
     if (p->digest) {
         /* All 64 hex digits remain visible even while Cancel has focus. */
-        label(120, 292, SMALL, MUTED, "SHA-256");
-        for (int i = 0; i < 3; ++i) {
-            char line[25];
-            int n = i == 2 ? 16 : 24;
-            memcpy(line, p->digest + i * 24, n);
-            line[n] = 0;
-            label(144 + i * 23, 300, BODY, WHITE, line);
+        label(125, 292, SMALL, MUTED, "SHA-256");
+        for (int i = 0; i < 2; ++i) {
+            char line[SHA_LEN + 1];
+            memcpy(line, p->digest + i * SHA_LEN, SHA_LEN);
+            line[SHA_LEN] = 0;
+            label(148 + i * 21, 324, SMALL, WHITE, line);
         }
     }
 
     /* Fixed chord-safe centres. Leave the bezel clear even when the sixth
      * item is highlighted or a long filename scrolls. */
-    int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : 42;
-    int middle = p->digest ? 253 : p->warning ? 208 : 195;
+    int buttons = p->confirm || p->digest;
+    int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : buttons ? 44 : 42;
+    int middle = p->digest ? 251 : p->detail ? 231 : p->warning ? 208 : 195;
     int first = middle - (p->count - 1) * step / 2;
     for (int i = 0; i < p->count; ++i) {
         int y = first + i * step;
-        int width = p->live_status ? 266 : y > 265 || y < 112 ? 240 : 262;
-        lv_obj_t *row = menu_row(i, y, width, step - 1, i == focus);
+        int width = buttons ? 244 : p->live_status ? 266 : y > 265 || y < 112 ? 240 : 262;
+        lv_obj_t *row = menu_row(i, y, width, buttons ? 37 : step - 1, i == focus, buttons);
         enum type type = i == focus ? SELECTED : ITEM;
         if (p->live_status && i == 3) type = i == focus ? EMPHASIS : BODY;
         lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24, type,
@@ -350,12 +358,18 @@ void view_show(const struct page *p, int focus) {
     }
     if (p->footer) label(312, 202, SMALL, MUTED, p->footer);
     else {
-        if (!p->confirm) lv_obj_set_x(label(312, 82, SMALL, AMBER, "Vol + / −"), -43);
+        if (!p->confirm) {
+            lv_obj_set_x(label(312, 82, SMALL, AMBER, "Vol + / −"), -46);
+            lv_obj_t *divider = box(312, 1, 14);
+            lv_obj_set_x(divider, -4);
+            lv_obj_set_style_bg_color(divider, lv_color_hex(AMBER), 0);
+            lv_obj_set_style_bg_opa(divider, LV_OPA_70, 0);
+        }
         lv_obj_t *key = box(312, 16, 16);
-        lv_obj_set_x(key, p->confirm ? -34 : 8);
+        lv_obj_set_x(key, p->confirm ? -34 : 11);
         lv_obj_add_event_cb(key, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)SELECT_KEY);
         lv_obj_set_x(label(312, 76, SMALL, AMBER, p->confirm ? "Confirm" : "Select"),
-                     p->confirm ? 11 : 46);
+                     p->confirm ? 11 : 49);
     }
     lv_refr_now(NULL);
 }

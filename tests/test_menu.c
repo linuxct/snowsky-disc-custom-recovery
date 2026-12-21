@@ -57,11 +57,8 @@ static void capture_busy(const char *title, const char *message) {
     if (collect) shot(!strcmp(title, "Rebooting") ? message : title);
 }
 
-/* Compare every pixel over time. A nonzero centre permits motion only
- * within that row and requires it to actually scroll. */
-static void check_motion(int centre) {
-    snapshot();
-    for (int i = 0; i < 10; ++i) { lv_tick_inc(100); lv_timer_handler(); }
+/* A nonzero centre permits changes only within the scrolling row. */
+static void compare_frame(int centre) {
     const lv_color_t *pixels = (const lv_color_t *)memory;
     unsigned changed = 0;
     for (int y = SIDE - 1; y >= 0; --y) {
@@ -72,6 +69,12 @@ static void check_motion(int centre) {
         }
     }
     assert(!centre || changed > 0);
+}
+
+static void check_motion(int centre) {
+    snapshot();
+    for (int i = 0; i < 10; ++i) { lv_tick_inc(100); lv_timer_handler(); }
+    compare_frame(centre);
 }
 
 static enum key scripted_poll(void) {
@@ -110,6 +113,8 @@ static enum key scripted_poll(void) {
     case 'M': check_motion(186); break;
     case 'N': check_motion(218); break;
     case 'T': check_motion(0); break;
+    case '[': snapshot(); break;
+    case ']': compare_frame(0); break;
     case 0:
         if (capture) shot(capture);
         longjmp(end, 1);
@@ -183,7 +188,7 @@ const char *list_files(struct listing *files, const char *folder, int restore) {
 const char *read_log(char *text, size_t capacity) {
     if (no_sd) return "No recovery log on SD";
     snprintf(text, capacity, "%s", empty ? "" : many ?
-             "Image found\nReading MainOS\nBackup verified\nChecking image\nImage verified\n"
+             "Image found\nReading MainOS\nBackup verified\nChecking image: DiscOS-December.squashfs\nImage verified\n"
              "Writing MainOS\nWrite interrupted\nNAND verification failed\n" :
              "Backup verified\nWrite interrupted\nNAND verification failed\n");
     return eject_card();
@@ -286,8 +291,9 @@ static void review_menus(void) {
     screen("backup-folders", NO_REQUEST, "ddpddddd");
     screen("nested-backup", NO_REQUEST, "ddppp");
     screen("log-last", NO_REQUEST, "uupp");
-    screen("log-middle", NO_REQUEST, "uuppdp");
-    screen("log-first", NO_REQUEST, "uuppdpddp");
+    screen("log-middle", NO_REQUEST, "uuppuuuu");
+    screen("log-back", NO_REQUEST, "uuppd");
+    screen("log-first", NO_REQUEST, "uuppdd");
     many = 0;
     empty = 1;
     screen("no-images", NO_REQUEST, "p");
@@ -295,8 +301,10 @@ static void review_menus(void) {
     screen("log-empty", NO_REQUEST, "uupp");
     empty = 0;
     screen("stock-present", NO_REQUEST, "uupdddp");
-    screen("spl-action", NO_REQUEST, "dddpd");
-    screen("spl-installed", NO_REQUEST, "dddpdp");
+    screen("spl-info", NO_REQUEST, "dddp");
+    screen("spl-continue", NO_REQUEST, "dddpd");
+    screen("spl-action", NO_REQUEST, "dddpdpd");
+    screen("spl-installed", NO_REQUEST, "dddpdpdp");
     screen("custom-present", NO_REQUEST, "dddp");
     screen("stock-prompt", NO_REQUEST, "uupdddp");
     screen("stock-action", NO_REQUEST, "uupdddpd");
@@ -343,6 +351,10 @@ int main(int argc, char **argv) {
     expected_path = NULL;
     drive(NO_REQUEST, "pppupupup"); /* Ascend twice; Back returns to the main menu. */
     assert(!reviewed && !writes);
+    /* Eight lines plus Back. Wrap both ways, open/close a line in place,
+     * and ensure only the focused long line moves. */
+    drive(NO_REQUEST, "uupp[ddddddddd][uuuuuuuuu]uuu[pp]uMdT");
+    assert(!writes && !rebooted);
     many = 0;
     drive(NO_REQUEST, "ppdp");
     assert(writes == 1 && rebooted && !restored);
@@ -353,9 +365,11 @@ int main(int argc, char **argv) {
     drive(NO_REQUEST, "uuppL");
     assert(!writes && !rebooted);
     spl = BOOT_STOCK;
-    drive(NO_REQUEST, "dddpp");
+    drive(NO_REQUEST, "dddpp"); /* Cancel the explanation. */
     assert(!writes && spl == BOOT_STOCK);
-    drive(NO_REQUEST, "dddPpSdp");
+    drive(NO_REQUEST, "dddpdpp"); /* Continue, then default Cancel at the write warning. */
+    assert(!writes && spl == BOOT_STOCK);
+    drive(NO_REQUEST, "dddPpdpSdp");
     assert(writes == 1 && spl == BOOT_CUSTOM && !rebooted);
     drive(NO_REQUEST, "dddpp");
     assert(!writes && spl == BOOT_CUSTOM);

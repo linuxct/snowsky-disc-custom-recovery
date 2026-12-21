@@ -56,8 +56,8 @@ int choose(const struct page *page, int focus) {
         }
         if (page->confirm && milliseconds() - updated >= 45000) return 0;
         int tap = view_tapped();
-        if (page->files && tap == SWIPE_NEXT) key = NAV_NEXT;
-        if (page->files && tap == SWIPE_PREV) key = NAV_PREV;
+        if (tap == SWIPE_NEXT) key = NAV_NEXT;
+        if (tap == SWIPE_PREV) key = NAV_PREV;
         if (tap >= 0 && tap < page->count) {
             /* Tapping a destructive choice can focus it, never approve it.
              * Require release and a separate button press on that exact row. */

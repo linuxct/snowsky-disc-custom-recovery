@@ -6,9 +6,11 @@
 
 #define ROWS 6
 struct page {
-    const char *title, *message, *warning, *digest, *footer;
+    const char *title, *message, *detail, *warning, *digest, *footer;
     const char *row[ROWS];
-    const struct listing *files; /* Explorer uses a sliding window, not row[]. */
+    /* Lists share a sliding window. Index zero is Back or the parent folder. */
+    const struct listing *files;
+    const char *const *log;
     int restore;
     int count, error, confirm, live_status;
 };
