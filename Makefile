@@ -1,0 +1,50 @@
+SHELL := /bin/bash
+.DELETE_ON_ERROR:
+CROSS ?= mipsel-linux-gnu-
+CC := $(CROSS)gcc
+
+# discfw's chip table, bare-metal X2000 SFC driver and SHA-256 (GPL-3.0-or-later).
+# No upstream partition writer or flash plan is linked.
+SPL_DIR := .build/spl
+SPL_REV := 6814410c44c3afe196f425423ab88cd6cff622df
+SPL_DRIVER := $(addprefix $(SPL_DIR)/,nand.h chips.h sfc.c)
+SPL_HASH := $(addprefix $(SPL_DIR)/,sha256.h sha256.c)
+SPL_FLAGS := -EL -march=mips32r2 -mabi=32 -msoft-float -G0 -mno-abicalls -fno-pic \
+             -ffreestanding -fno-builtin -nostdlib -fno-stack-protector -static \
+             -Os -Wall -Wextra -Werror -Wframe-larger-than=512 -ffunction-sections \
+             -fdata-sections -I$(SPL_DIR) -Wl,--build-id=none,--gc-sections,-T,spl/ram.ld
+SPL_PYTHON ?= $(if $(wildcard .build/spl-env/bin/python),.build/spl-env/bin/python,python3)
+
+.PHONY: spl spl-env spl-test
+SPL_READERS := $(addprefix $(SPL_DIR)/,probe.bin boot-recovery.bin boot-auto.bin)
+SPL_IMAGES := $(SPL_READERS) $(SPL_DIR)/set-recovery.bin
+spl: $(SPL_READERS)
+
+spl-env:
+	test -x .build/spl-env/bin/python || uv venv --python 3.13 .build/spl-env
+	uv pip install --python .build/spl-env/bin/python pyusb==1.3.1 unicorn==2.1.4
+
+$(SPL_DIR)/nand.h: SHA := 9983fcd03dd4c546957bf1f437b82f45898021243a43087881fe195c2afc3b0f
+$(SPL_DIR)/chips.h: SHA := 497dd28dca8e3a0ffbf778f4bd6fed7f631b3b5879cfe88b4bcb574feb8cfe12
+$(SPL_DIR)/sfc.c: SHA := 707a27ef62909c74087730b0dbfa5c83b8d8c49f446b0b1d5e30717d4bf4b2e8
+$(SPL_DIR)/sha256.h: SHA := dacea07a729f4114fb1078284ec7f3e37bb60d920ee9273468d9a5ce54b25240
+$(SPL_DIR)/sha256.c: SHA := 1b7b474fbb8c34fe875b9f4e49e1aee5452d933d2b874ed7ce3fd35dbd2144ac
+$(SPL_DRIVER) $(SPL_HASH): Makefile
+	mkdir -p $(@D)
+	curl -fsSL https://raw.githubusercontent.com/olegantonyan/discfw/$(SPL_REV)/flasher-app/writer/$(@F) -o $@
+	echo '$(SHA)  $@' | sha256sum -c -
+
+$(SPL_DIR)/set-recovery.bin: SPL_VARIANT := -DSET_RECOVERY
+$(SPL_DIR)/boot-recovery.bin: SPL_VARIANT := -DBOOT_RECOVERY
+$(SPL_DIR)/boot-auto.bin: SPL_VARIANT := -DBOOT_AUTO
+$(SPL_DIR)/boot-auto.bin: $(SPL_HASH)
+$(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h
+$(SPL_IMAGES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+	$(CC) $(SPL_FLAGS) $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
+	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
+	if [[ '$(@F)' != set-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
+	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
+	sha256sum $@ > $@.sha256
+
+spl-test: $(SPL_IMAGES)
+	$(SPL_PYTHON) tests/test_spl.py
