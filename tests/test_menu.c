@@ -355,9 +355,10 @@ int main(int argc, char **argv) {
     expected_path = NULL;
     drive(NO_REQUEST, "pppupupup"); /* Ascend twice; Back returns to the main menu. */
     assert(!reviewed && !writes);
-    /* Eight lines plus Back. Wrap both ways, open/close a line in place,
-     * and ensure only the focused long line moves. */
-    drive(NO_REQUEST, "uupp[ddddddddd][uuuuuuuuu]uuu[pp]uMdT");
+    /* The newest line scrolls. Compare full frames on the stationary Back
+     * row after each trip through all eight entries, independent of timing. */
+    drive(NO_REQUEST, "uuppd[ddddddddd][uuuuuuuuu]"
+                      "uuuu[pp]uMdT"); /* Return in place, then check focused-only motion. */
     assert(!writes && !rebooted);
     many = 0;
     drive(NO_REQUEST, "ppdp");
