@@ -14,7 +14,7 @@ const char *os_boot_main(void);
 const char *os_boot_recovery(void);
 
 /* Installation is only allowed from an idle recovery. Never change mtd5. */
-enum boot_image { BOOT_UNKNOWN, BOOT_STOCK, BOOT_PLAY };
+enum boot_image { BOOT_UNKNOWN, BOOT_STOCK, BOOT_CUSTOM };
 const char *spl_review(enum boot_image *installed);
 const char *spl_apply(enum boot_image expected);
 /* True after an uncertain block-zero erase until a verified repair. */

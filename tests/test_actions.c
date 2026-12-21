@@ -94,15 +94,11 @@ static void save(const char *path, const void *buf, size_t size) {
     assert(fd >= 0 && write(fd, buf, size) == (ssize_t)size && !close(fd));
 }
 
+static unsigned char sample[BLOCK_SIZE_BYTES], recovery_image[BLOCK_SIZE_BYTES];
+#define TAG (BLOCK_SIZE_BYTES - 1)
 static void payload(unsigned char *buf, unsigned char tag) {
-    memset(buf, 0, BLOCK_SIZE_BYTES);
-    memcpy(buf, "hsqs", 4);
-    buf[13] = 16; /* 4096-byte LZO blocks */
-    buf[20] = 3;
-    buf[22] = 12;
-    buf[28] = 4;
-    buf[40] = 128;
-    buf[100] = tag;
+    memcpy(buf, sample, sizeof sample);
+    buf[TAG] = tag; /* Distinguish snapshots without corrupting filesystem metadata. */
 }
 
 static void legacy(enum install_state state, const unsigned char sha[SHA_LEN]) {
@@ -132,6 +128,10 @@ static int cleanup(const char *path, const struct stat *st, int type, struct FTW
 }
 
 int main(void) {
+    FILE *f = fopen(".build/recovery/sample.squashfs", "rb");
+    assert(f && fread(sample, 1, sizeof sample, f) > 96 && !fclose(f));
+    f = fopen(".build/recovery/sample-recovery.squashfs", "rb");
+    assert(f && fread(recovery_image, 1, sizeof recovery_image, f) > 96 && !fclose(f));
     char dir[] = "/tmp/disc-actions-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir) && !mkdir(CARD, 0700) && !mkdir(STATE_DIR, 0700));
     unsigned char a[SHA_LEN], b[SHA_LEN], c[SHA_LEN], sha[SHA_LEN];
@@ -200,17 +200,17 @@ int main(void) {
     assert(!unlink(SOURCE) && !link(OTHER, SOURCE));
     assert(os_retry() && erases == 1 && recovery);
     bad_boot = 1;
-    assert(os_apply(RETRY_IMG, 0, c) && installed[100] == 'C' && recovery && probes == 1);
+    assert(os_apply(RETRY_IMG, 0, c) && installed[TAG] == 'C' && recovery && probes == 1);
     assert(main_backup_sha(sha) && !memcmp(sha, a, SHA_LEN));
     bad_boot = 0;
     assert(!unlink(SOURCE));
     payload(incoming, 'B');
     save(SOURCE, incoming, sizeof incoming);
-    assert(!os_retry() && installed[100] == 'B' && !recovery && digests == before);
+    assert(!os_retry() && installed[TAG] == 'B' && !recovery && digests == before);
     assert(install_state() == NO_REQUEST && os_retry());
 
     fail_flag = 0;
-    assert(os_apply(restore, 1, a) && recovery && installed[100] == 'A');
+    assert(os_apply(restore, 1, a) && recovery && installed[TAG] == 'A');
     assert(main_backup_sha(sha) && !memcmp(sha, b, SHA_LEN));
     /* Valid on-card hash, but not the rollback saved for this transaction. */
     assert(os_review(restore, 1, sha) && os_apply(restore, 1, a));
@@ -220,23 +220,73 @@ int main(void) {
     legacy(READY, b);
     assert(os_auto(mount_failed) && os_auto(mounted) && install_state() == CHECKING);
     lose_power = 1;
-    assert(os_apply(RETRY_IMG, 0, c) && recovery && installed[100] == 'A');
+    assert(os_apply(RETRY_IMG, 0, c) && recovery && installed[TAG] == 'A');
     assert(install_state() == CHECKING);
     lose_power = 0;
-    assert(!os_retry() && installed[100] == 'B' && !recovery);
+    assert(!os_retry() && installed[TAG] == 'B' && !recovery);
     legacy(RUNNING, b);
     before = digests;
     memset(installed, 0xff, sizeof installed);
     assert(os_apply(restore, 1, a) && recovery == 0 && digests == before);
-    assert(os_boot_main() && !os_retry() && installed[100] == 'B' && digests == before);
+    assert(os_boot_main() && !os_retry() && installed[TAG] == 'B' && digests == before);
     legacy(READY, b);
-    assert(!os_auto(mounted) && installed[100] == 'B' && !recovery);
+    assert(!os_auto(mounted) && installed[TAG] == 'B' && !recovery);
     legacy(READY, b);
     assert(!os_boot_recovery() && recovery && install_state() == CHECKING);
     low_power = 1;
     assert(os_boot_main() && recovery && install_state() == CHECKING);
     low_power = 0;
     assert(!os_boot_main() && !recovery && install_state() == NO_REQUEST);
+    /* The locator survives interrupted writes beyond the old 159-byte
+     * request limit, but does not permit a different path after restart. */
+    #define SUB "firmware/archives/"
+    #define LONG_NAME "a-very-long-image-name-that-does-not-fit-in-an-applet-request-" \
+                      "01234567890123456789012345678901234567890123456789012345678901234567890123456789.squashfs"
+    assert(!mkdir(CARD "/firmware", 0700) && !mkdir(CARD "/firmware/archives", 0700));
+    save(CARD "/" SUB LONG_NAME, sample, sizeof sample);
+    assert(!os_review(SUB LONG_NAME, 0, sha));
+    assert(!rename(CARD "/firmware", CARD "/moved"));
+    assert(!symlink("moved", CARD "/firmware") && os_apply(SUB LONG_NAME, 0, sha));
+    assert(!unlink(CARD "/firmware") && !rename(CARD "/moved", CARD "/firmware"));
+    assert(os_review("/firmware/archives/" LONG_NAME, 0, a));
+    assert(os_review("firmware//archives/" LONG_NAME, 0, a));
+    assert(os_review("firmware/./archives/" LONG_NAME, 0, a));
+    assert(!symlink("../" LONG_NAME, CARD "/" SUB LONG_NAME ".sha256"));
+    assert(os_apply(SUB LONG_NAME, 0, sha) && !unlink(CARD "/" SUB LONG_NAME ".sha256"));
+    assert(install_state() == NO_REQUEST);
+    interrupted = 1;
+    assert(os_apply(SUB LONG_NAME, 0, sha) && install_state() == RUNNING);
+    interrupted = 0;
+    before = erases;
+    save(SOURCE_FILE, INSTALL, strlen(INSTALL));
+    assert(os_retry() && erases == before);
+    save(SOURCE_FILE, SUB LONG_NAME, strlen(SUB LONG_NAME));
+    save(CARD "/" SUB LONG_NAME, recovery_image, sizeof recovery_image);
+    assert(os_retry() && erases == before);
+    save(CARD "/" SUB LONG_NAME, sample, sizeof sample);
+    assert(!os_retry() && !memcmp(installed, sample, sizeof installed));
+    /* Names don't tell us which OS the filesystem boots. */
+    save(CARD "/" SUB "recovery-copy.mtd", recovery_image, sizeof recovery_image);
+    assert(os_review(SUB "recovery-copy.mtd", 1, sha));
+    assert(!hash_block(recovery_image, sizeof recovery_image, sha));
+    before = erases;
+    assert(os_apply(SUB "recovery-copy.mtd", 1, sha) && erases == before);
+    payload(incoming, 'A');
+    save(CARD "/" SUB "recovery-copy.mtd", incoming, sizeof incoming);
+    assert(!os_review(SUB "recovery-copy.mtd", 1, sha));
+    interrupted = 1;
+    assert(os_apply(SUB "recovery-copy.mtd", 1, sha) && install_state() == RUNNING);
+    interrupted = 0;
+    assert(!os_retry() && installed[TAG] == 'A' && access(SOURCE_FILE, F_OK) < 0);
+    /* Existing applet requests can select a hash-named loose file. */
+    struct request automatic = {.magic = "DISC-v2", .state = READY, .size = sizeof installed};
+    memcpy(automatic.sha, b, SHA_LEN);
+    sha_text(b, hex);
+    snprintf(automatic.path, sizeof automatic.path, "%s.squashfs", hex);
+    char automatic_path[sizeof CARD + sizeof automatic.path];
+    snprintf(automatic_path, sizeof automatic_path, CARD "/%s", automatic.path);
+    assert(!link(SOURCE, automatic_path) && !publish_request(&automatic));
+    assert(!os_auto(mounted) && installed[TAG] == 'B' && !recovery);
     save(REQUEST, "torn", 4);
     assert(os_boot_main() && os_backup(sha) && os_retry() && os_apply(INSTALL, 0, b));
     assert(!selector.open && !system_slot.open && install_state() == INVALID_REQUEST);

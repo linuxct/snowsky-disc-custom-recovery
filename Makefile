@@ -15,7 +15,7 @@ SPL_FLAGS := -EL -march=mips32r2 -mabi=32 -msoft-float -G0 -mno-abicalls -fno-pi
              -fdata-sections -I$(SPL_DIR) -Wl,--build-id=none,--gc-sections
 SPL_PYTHON ?= $(if $(wildcard .build/spl-env/bin/python),.build/spl-env/bin/python,python3)
 
-.PHONY: spl spl-env spl-test factory-test play-test
+.PHONY: spl spl-env spl-test factory-test custom-spl-test
 SPL_READERS := $(addprefix $(SPL_DIR)/,probe.bin boot-recovery.bin boot-auto.bin)
 SPL_IMAGES := $(SPL_READERS) $(SPL_DIR)/set-recovery.bin
 spl: $(SPL_READERS)
@@ -39,11 +39,11 @@ $(SPL_DIR)/boot-recovery.bin: SPL_VARIANT := -DBOOT_RECOVERY
 $(SPL_DIR)/boot-auto.bin: SPL_VARIANT := -DBOOT_AUTO
 $(SPL_DIR)/boot-auto.bin: $(SPL_HASH)
 $(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h spl/kernels.h
-PLAY_IMAGES := $(SPL_DIR)/check-spl.bin $(SPL_DIR)/install-play.bin
-$(PLAY_IMAGES): spl/boot-block.h
+CUSTOM_SPL_IMAGES := $(SPL_DIR)/check-spl.bin $(SPL_DIR)/install-custom-spl.bin
+$(CUSTOM_SPL_IMAGES): spl/boot-block.h
 $(SPL_DIR)/check-spl.bin: SPL_VARIANT := -DCHECK_SPL
-$(SPL_DIR)/install-play.bin: SPL_VARIANT := -DINSTALL_PLAY
-$(SPL_DIR)/install-play.bin: spl/factory-play.S $(SPL_HASH)
+$(SPL_DIR)/install-custom-spl.bin: SPL_VARIANT := -DINSTALL_CUSTOM_SPL
+$(SPL_DIR)/install-custom-spl.bin: spl/custom-spl-patch.S $(SPL_HASH)
 UI_PROBES := $(addprefix $(SPL_DIR)/,trace-ui.bin test-ui.bin)
 $(UI_PROBES): SPL_VARIANT = -DBOOT_AUTO -DTRACE_UI='"$(shell sha256sum $(@:-ui.bin=.tar) | cut -d" " -f1)"' \
                            -DUI_KIB='"$(shell stat -c %s $(@:-ui.bin=.tar) | awk '{print $$1 / 1024}')"'
@@ -60,15 +60,15 @@ $(RECOVERY_USB): spl/recovery-usb.h
 $(SPL_DIR)/read-recovery.bin: SPL_VARIANT := -DREAD_RECOVERY
 $(SPL_DIR)/write-recovery.bin: SPL_VARIANT := -DWRITE_RECOVERY
 $(SPL_DIR)/write-recovery.bin: $(SPL_HASH)
-$(SPL_IMAGES) $(PLAY_IMAGES) $(RECOVERY_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
-	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-play.bin && '$(@F)' != write-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
+	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-custom-spl.bin && '$(@F)' != write-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
 
 # Local overlay only. No FiiO image is linked or distributed.
-$(SPL_DIR)/factory-play.bin: spl/factory-play.S Makefile
+$(SPL_DIR)/custom-spl-patch.bin: spl/custom-spl-patch.S Makefile
 	mkdir -p $(@D)
 	$(CC) -EL -march=mips32r2 -mabi=32 -mno-abicalls -fno-pic -nostdlib -static \
 		-Wl,--build-id=none,--section-start=.selector=0xb2403940,-e,selector \
@@ -81,10 +81,10 @@ $(SPL_DIR)/factory-usb.bin: spl/factory-start.S spl/factory-usb.c spl/factory-us
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
 
-factory-test: $(SPL_DIR)/factory-play.bin $(SPL_DIR)/factory-usb.bin
+factory-test: $(SPL_DIR)/custom-spl-patch.bin $(SPL_DIR)/factory-usb.bin
 	$(SPL_PYTHON) tests/test_factory.py
 
-play-test: $(PLAY_IMAGES) $(SPL_DIR)/factory-play.bin
+custom-spl-test: $(CUSTOM_SPL_IMAGES) $(SPL_DIR)/custom-spl-patch.bin
 	$(SPL_PYTHON) tests/test_boot_block.py
 
 spl-test: $(SPL_IMAGES)

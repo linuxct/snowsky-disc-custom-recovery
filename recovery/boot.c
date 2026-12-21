@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include "actions.h"
 #include "device.h"
-#include "play.h"
+#include "custom-spl.h"
 
 #define BOOT_BACKUP CARD "/stock-spl.bin"
 #define ERASE_GUARD "/tmp/.disc-spl-unsafe"
@@ -21,7 +21,7 @@
 #define MIB (1024u * 1024u)
 
 _Static_assert(BLOCK_SIZE_BYTES == 64 * PAGE_BYTES, "DISC eraseblock");
-_Static_assert(sizeof play_selector == 0x2a0c - 0x2940, "DISC selector");
+_Static_assert(sizeof custom_spl_patch == 0x2a0c - 0x2940, "DISC selector");
 static unsigned char boot[2 * MIB];
 
 /* The 2.73 recovery kernel's Ingenic SFC NAND probe emits this dev_info
@@ -133,7 +133,7 @@ static enum boot_image identity(void) {
         boot[15] != crc7(0, 15) || hash_block(boot, sizeof boot, digest)) return BOOT_UNKNOWN;
     sha_text(digest, hex);
     if (!strcmp(hex, STOCK_BOOT_SHA)) return BOOT_STOCK;
-    if (!strcmp(hex, PLAY_BOOT_SHA)) return BOOT_PLAY;
+    if (!strcmp(hex, CUSTOM_BOOT_SHA)) return BOOT_CUSTOM;
     return BOOT_UNKNOWN;
 }
 
@@ -198,11 +198,11 @@ static const char *prepare(int fd, enum boot_image expected) {
     enum boot_image live;
     if (!err) err = read_boot(fd, &live);
     if (!err && live != expected) err = "SPL changed since approval";
-    if (!err && expected == BOOT_PLAY) err = image_read_block(&stock, 0, boot);
+    if (!err && expected == BOOT_CUSTOM) err = image_read_block(&stock, 0, boot);
     if (close(stock.fd) && !err) err = "Cannot close SPL backup";
     if (err) return err;
     if (expected == BOOT_STOCK) {
-        memcpy(boot + 0x2940, play_selector, sizeof play_selector);
+        memcpy(boot + 0x2940, custom_spl_patch, sizeof custom_spl_patch);
         boot[9] = crc7(0x800, 0x40e4);
         boot[15] = crc7(0, 15);
     }
@@ -246,7 +246,7 @@ static const char *verify_boot(int fd, enum boot_image target) {
         char actual[65];
         sha_text(digest, actual);
         fprintf(stderr, "Verify mtd0: physical_sha256=%s\n", actual);
-        if (strcmp(actual, target == BOOT_PLAY ? PLAY_BOOT_SHA : STOCK_BOOT_SHA))
+        if (strcmp(actual, target == BOOT_CUSTOM ? CUSTOM_BOOT_SHA : STOCK_BOOT_SHA))
             err = "SPL digest mismatch";
     }
     for (unsigned pos = 0; !err && pos < sizeof boot; pos += BLOCK_SIZE_BYTES)
@@ -272,8 +272,8 @@ static const char *program(int fd, enum boot_image target) {
 }
 
 const char *spl_apply(enum boot_image expected) {
-    if (expected != BOOT_STOCK && expected != BOOT_PLAY) return "No approved SPL action";
-    enum boot_image live, target = expected == BOOT_STOCK ? BOOT_PLAY : BOOT_STOCK;
+    if (expected != BOOT_STOCK && expected != BOOT_CUSTOM) return "No approved SPL action";
+    enum boot_image live, target = expected == BOOT_STOCK ? BOOT_CUSTOM : BOOT_STOCK;
     int fd = -1;
     const char *err = open_boot(&fd, 1, &live);
     if (!err && live != expected) err = "SPL changed since approval";
@@ -289,7 +289,7 @@ const char *spl_apply(enum boot_image expected) {
     }
     if (!err) {
         fprintf(stderr, "Flash mtd0: physical=0 bytes=%u expected_sha256=%s\n",
-                BLOCK_SIZE_BYTES, target == BOOT_PLAY ? PLAY_BOOT_SHA : STOCK_BOOT_SHA);
+                BLOCK_SIZE_BYTES, target == BOOT_CUSTOM ? CUSTOM_BOOT_SHA : STOCK_BOOT_SHA);
         fsync(STDERR_FILENO);
         err = program(fd, target);
     }

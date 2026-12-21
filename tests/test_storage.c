@@ -22,34 +22,66 @@ static int remove_file(const char *name, const struct stat *st, int type, struct
     return remove(name);
 }
 
-static void touch_file(const char *path) {
+static unsigned char main_image[BLOCK_SIZE_BYTES], recovery_image[BLOCK_SIZE_BYTES];
+
+static void put(const char *path, const unsigned char *data) {
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    assert(fd >= 0 && !close(fd));
+    assert(fd >= 0 && write(fd, data, BLOCK_SIZE_BYTES) == BLOCK_SIZE_BYTES && !close(fd));
 }
 
 int main(void) {
+    FILE *f = fopen(".build/recovery/sample.squashfs", "rb");
+    assert(f && fread(main_image, 1, sizeof main_image, f) > 96 && !fclose(f));
+    f = fopen(".build/recovery/sample-recovery.squashfs", "rb");
+    assert(f && fread(recovery_image, 1, sizeof recovery_image, f) > 96 && !fclose(f));
     char dir[] = "/tmp/recovery-storage-XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir) && !mkdir(CARD, 0700));
     struct listing files;
     assert(!mkdir(CARD "/" APP_FOLDER, 0700));
-    touch_file(CARD "/" RECOVERY_IMG);
-    touch_file(CARD "/" APP_FOLDER "/OS.squashfs");
+    put(CARD "/" RECOVERY_IMG, recovery_image);
+    put(CARD "/innocent.squashfs", recovery_image);
+    put(CARD "/renamed.mtd", recovery_image);
+    put(CARD "/" APP_FOLDER "/OS.squashfs", main_image);
+    put(CARD "/recovery-test.squashfs", main_image);
+    put(CARD "/Alpha.SQUASHFS", main_image);
+    put(CARD "/recovery-test.mtd", main_image);
+    assert(!mkdir(CARD "/Zebra", 0700) && !mkdir(CARD "/.hidden", 0700));
+    assert(!mkdir(CARD "/Zebra/Empty", 0700));
     assert(!symlink(APP_FOLDER "/OS.squashfs", CARD "/fake.squashfs"));
-    assert(!mkfifo(CARD "/pipe.squashfs", 0600));
+    assert(!symlink("Zebra", CARD "/escape") && !mkfifo(CARD "/pipe.squashfs", 0600));
     mounted = 1;
-    assert(!list_files(&files, 0) && !mounted && files.count == 1);
-    assert(!strcmp(files.path[0], APP_FOLDER "/OS.squashfs"));
+    assert(!list_files(&files, "", 0) && !mounted && files.count == 5);
+    assert(files.entries[0].folder && !strcmp(files.entries[0].name, ".hidden"));
+    assert(files.entries[1].folder && !strcmp(files.entries[1].name, APP_FOLDER));
+    assert(files.entries[2].folder && !strcmp(files.entries[2].name, "Zebra"));
+    assert(!files.entries[3].folder && !strcmp(files.entries[3].name, "Alpha.SQUASHFS"));
+    assert(!files.entries[4].folder && !strcmp(files.entries[4].name, "recovery-test.squashfs"));
+    free(files.entries);
+    mounted = 1;
+    assert(!list_files(&files, "", 1) && files.count == 4 && !strcmp(files.entries[3].name, "recovery-test.mtd"));
+    free(files.entries);
+    mounted = 1;
+    assert(!list_files(&files, APP_FOLDER, 0) && files.count == 1 && !strcmp(files.entries[0].name, "OS.squashfs"));
+    free(files.entries);
+    mounted = 1;
+    assert(!list_files(&files, "Zebra/Empty", 1) && !files.count && !mounted);
+    mounted = 1;
+    assert(list_files(&files, "escape/Empty", 0) && !mounted);
+    mounted = 1;
+    assert(list_files(&files, "Zebra/..", 0) && !mounted);
     assert(!rename(CARD, "old") && !mkdir(CARD, 0700));
-    touch_file(CARD "/New.SQUASHFS");
+    put(CARD "/New.SQUASHFS", main_image);
     assert(!mkdir(MAIN_BACKUPS, 0700));
-    touch_file(MAIN_BACKUPS "/invalid.squashfs");
-    touch_file(MAIN_BACKUPS "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.squashfs");
+    put(MAIN_BACKUPS "/invalid.squashfs", recovery_image);
+    put(MAIN_BACKUPS "/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.squashfs", main_image);
     mounted = busy = 1;
-    assert(list_files(&files, 0) && mounted);
+    assert(list_files(&files, "", 0) && mounted);
     busy = 0;
-    assert(!list_files(&files, 0) && !mounted && files.count == 1 && !strcmp(files.path[0], "New.SQUASHFS"));
+    assert(!list_files(&files, "", 0) && !mounted && files.count == 2 && !strcmp(files.entries[1].name, "New.SQUASHFS"));
+    free(files.entries);
     mounted = 1;
-    assert(!list_files(&files, 1) && files.count == 1 && !strncmp(files.path[0], "mainos-backups/01234", 20));
+    assert(!list_files(&files, "mainos-backups", 1) && files.count == 1 && !strncmp(files.entries[0].name, "01234", 5));
+    free(files.entries);
     const char result[] = "NAND mtd0 mtd2 mtd4 /dev/mtdblock_bbt_ro2";
     char friendly[80];
     display_log(friendly, sizeof friendly, result, sizeof result - 1);
@@ -62,13 +94,15 @@ int main(void) {
     assert(out && fputs("older entry\nnewest\001entry\n", out) >= 0 && !fclose(out));
     mounted = 1;
     assert(!read_log(log, sizeof log) && !mounted && strstr(log, "newest?entry\n"));
-    for (unsigned i = 0; i < FILE_LIMIT; ++i) {
+    for (unsigned i = 0; i < 300; ++i) {
         char file[64];
-        snprintf(file, sizeof file, CARD "/image-%u.squashfs", i);
-        touch_file(file);
+        snprintf(file, sizeof file, CARD "/image-%03u.squashfs", i);
+        assert(!link(CARD "/New.SQUASHFS", file));
     }
     mounted = 1;
-    assert(list_files(&files, 0) && !mounted);
+    assert(!list_files(&files, "", 0) && !mounted && files.count == 302);
+    assert(!strcmp(files.entries[300].name, "image-299.squashfs"));
+    free(files.entries);
     assert(!chdir("/") && !nftw(dir, remove_file, 8, FTW_PHYS | FTW_DEPTH));
     puts("SD: replacement, safe eject, filtering, listing bounds and log tail passed");
     return 0;

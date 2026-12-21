@@ -1,7 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <lvgl/lvgl.h>
 #include "menu.h"
+#include "storage.h"
 
 #define FACE(weight) "/usr/share/disc-recovery/Nunito-" weight ".ttf"
 
@@ -35,19 +38,26 @@ static void clear(void) {
     lv_obj_clean(lv_scr_act());
 }
 
-static lv_obj_t *label(int y, int width, enum type type, enum color color, const char *text) {
+static lv_obj_t *text_box(int y, int width, enum type type, enum color color,
+                          const char *text, int lines, int focused) {
     lv_obj_t *obj = lv_label_create(lv_scr_act());
     lv_obj_remove_style_all(obj);
     lv_obj_set_style_text_font(obj, fonts[type].font, 0);
     lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(obj, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_base_dir(obj, LV_BASE_DIR_LTR, 0);
-    lv_obj_set_style_anim_speed(obj, 42, 0);
-    lv_label_set_long_mode(obj, LV_LABEL_LONG_SCROLL);
-    lv_obj_set_size(obj, width, fonts[type].font->line_height);
+    int scroll = focused &&
+                 lv_txt_get_width(text, strlen(text), fonts[type].font, 0, LV_TEXT_FLAG_NONE) > width;
+    if (scroll) lv_obj_set_style_anim_speed(obj, 42, 0);
+    lv_label_set_long_mode(obj, scroll ? LV_LABEL_LONG_SCROLL : LV_LABEL_LONG_DOT);
+    lv_obj_set_size(obj, width, lines * fonts[type].font->line_height);
     lv_label_set_text(obj, text);
     lv_obj_align(obj, LV_ALIGN_CENTER, 0, y - 180);
     return obj;
+}
+
+static lv_obj_t *label(int y, int width, enum type type, enum color color, const char *text) {
+    return text_box(y, width, type, color, text, 1, 0);
 }
 
 static lv_obj_t *box(int y, int width, int height) {
@@ -62,7 +72,16 @@ static lv_obj_t *box(int y, int width, int height) {
 /* Consume touch after lv_timer_handler returns, not within the callback
  * walking the object tree. No event handler can invoke a write. */
 static void select_row(lv_event_t *event) {
-    tapped = (int)(intptr_t)lv_event_get_user_data(event);
+    if (tapped == -1) tapped = (int)(intptr_t)lv_event_get_user_data(event);
+}
+
+static void swipe(lv_event_t *event) {
+    (void)event;
+    lv_indev_t *input = lv_indev_get_act();
+    lv_dir_t direction = lv_indev_get_gesture_dir(input);
+    if (direction == LV_DIR_TOP) tapped = SWIPE_NEXT;
+    if (direction == LV_DIR_BOTTOM) tapped = SWIPE_PREV;
+    lv_indev_wait_release(input);
 }
 
 int view_tapped(void) {
@@ -70,6 +89,8 @@ int view_tapped(void) {
     tapped = -1;
     return row;
 }
+
+enum { SELECT_KEY = ROWS, FOLDER_ICON, FILE_ICON, UP_ICON };
 
 /* Native LVGL strokes stay antialiased at the panel's actual pixel grid. */
 static void icon(lv_event_t *event) {
@@ -110,11 +131,18 @@ static void icon(lv_event_t *event) {
         STROKE(0, -4, 0, 0);
         STROKE(0, 0, 3, 2);
         break;
-    case 3:
-        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
-        STROKE(-2, -4, -2, 4);
-        STROKE(-2, 4, 4, 0);
-        STROKE(-2, -4, 4, 0);
+    case 3: /* SPL */
+        STROKE(-7, -7, 7, -7);
+        STROKE(7, -7, 7, 7);
+        STROKE(7, 7, -7, 7);
+        STROKE(-7, 7, -7, -7);
+        for (int i = -4; i <= 4; i += 4) {
+            STROKE(i, -10, i, -7);
+            STROKE(i, 7, i, 10);
+            STROKE(-10, i, -7, i);
+            STROKE(7, i, 10, i);
+        }
+        STROKE(-3, -3, -2, -3);
         break;
     case 4:
         for (int i = -1; i <= 1; ++i) {
@@ -128,8 +156,39 @@ static void icon(lv_event_t *event) {
         lv_draw_arc(ctx, &arc, &center, 9, 305, 595);
         STROKE(0, -9, 0, -1);
         break;
+    case FOLDER_ICON: case UP_ICON:
+        x = bounds.x1 + 22;
+        STROKE(-9, -7, -3, -7);
+        STROKE(-3, -7, 0, -4);
+        STROKE(0, -4, 9, -4);
+        STROKE(9, -4, 9, 7);
+        STROKE(9, 7, -9, 7);
+        STROKE(-9, 7, -9, -7);
+        if (index == UP_ICON) {
+            STROKE(0, 4, 0, -1);
+            STROKE(-3, 2, 0, -1);
+            STROKE(3, 2, 0, -1);
+        }
+        break;
+    case FILE_ICON:
+        x = bounds.x1 + 22;
+        STROKE(-6, -8, 2, -8);
+        STROKE(2, -8, 7, -3);
+        STROKE(2, -8, 2, -3);
+        STROKE(2, -3, 7, -3);
+        STROKE(7, -3, 7, 8);
+        STROKE(7, 8, -6, 8);
+        STROKE(-6, 8, -6, -8);
+        break;
+    case SELECT_KEY: /* Physical select button, independent of font coverage. */
+        x = (bounds.x1 + bounds.x2) / 2;
+        pen.color = lv_color_hex(AMBER);
+        STROKE(-3, -5, -3, 5);
+        STROKE(-3, 5, 5, 0);
+        STROKE(5, 0, -3, -5);
+        break;
     }
-    if (selected) {
+    if (selected && index < ROWS) {
         x = 290;
         STROKE(-2, -4, 2, 0);
         STROKE(2, 0, -2, 4);
@@ -137,38 +196,151 @@ static void icon(lv_event_t *event) {
 #undef STROKE
 }
 
+static lv_obj_t *menu_row(int index, int y, int width, int height, int selected) {
+    lv_obj_t *row = box(y, width, height);
+    if (selected) {
+        lv_obj_set_style_border_width(row, 2, 0);
+        lv_obj_set_style_border_color(row, lv_color_hex(AMBER), 0);
+        lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x261e10), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+    }
+    lv_obj_add_event_cb(row, select_row, LV_EVENT_CLICKED, (void *)(intptr_t)index);
+    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+    return row;
+}
+
+/* Never pass arbitrary directory bytes or directional overrides to LVGL.
+ * Non-printable bytes have a reversible display spelling, not a path alias. */
+#define DISPLAY_BYTES (3 * NAME_MAX + 1)
+static void display_name(char out[DISPLAY_BYTES], const char *name) {
+    static const char digits[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
+        if (*p >= 32 && *p < 127 && *p != '%') {
+            *out++ = *p;
+            continue;
+        }
+        /* Preserve supported UTF-8 letters. Escape malformed sequences,
+         * invisible controls and missing glyphs rather than drawing boxes. */
+        int bytes = *p >= 0xc2 && *p <= 0xdf ? 2 : *p >= 0xe0 && *p <= 0xef ? 3 : 0;
+        unsigned cp = *p & (bytes == 2 ? 31 : 15);
+        for (int i = 1; i < bytes; ++i) {
+            if ((p[i] & 0xc0) != 0x80) { bytes = 0; break; }
+            cp = (cp << 6) | (p[i] & 63);
+        }
+        lv_font_glyph_dsc_t glyph;
+        if (bytes && cp >= (bytes == 2 ? 0xa1u : 0x800u) &&
+            !(cp >= 0x2000 && cp <= 0x206f) && !(cp >= 0xd800 && cp <= 0xdfff) &&
+            lv_font_get_glyph_dsc(fonts[BODY].font, &glyph, cp, 0) && glyph.box_w) {
+            memcpy(out, p, bytes);
+            out += bytes;
+            p += bytes - 1;
+        } else {
+            *out++ = '%';
+            *out++ = digits[*p >> 4];
+            *out++ = digits[*p & 15];
+        }
+    }
+    *out = 0;
+}
+
+static void show_files(const struct page *p, int focus) {
+    enum { VISIBLE = 7 };
+    const char *folder = p->message;
+    const char *last = strrchr(folder, '/');
+    char name[DISPLAY_BYTES], location[DISPLAY_BYTES + 16];
+    int shorten = strlen(folder) > NAME_MAX;
+    if (!shorten) {
+        display_name(name, folder);
+        snprintf(location, sizeof location, "SD / %s", name);
+        shorten = last && lv_txt_get_width(location, strlen(location), fonts[SMALL].font,
+                                           0, LV_TEXT_FLAG_NONE) > 234;
+    }
+    if (shorten) {
+        display_name(name, last + 1);
+        snprintf(location, sizeof location, "SD / ... / %s", name);
+    }
+    label(35, 182, TITLE, GREEN, p->title);
+    label(61, 234, SMALL, MUTED, location);
+    int visible = p->count < VISIBLE ? p->count : VISIBLE;
+    int start = focus - VISIBLE / 2;
+    if (start > p->count - visible) start = p->count - visible;
+    if (start < 0) start = 0;
+    if (!p->files->count)
+        label(134, 280, BODY, MUTED, p->restore ? "No MainOS backups" : "No .squashfs images");
+    for (int i = 0; i < visible; ++i) {
+        int index = start + i, selected = index == focus;
+        int y = 186 + (2 * i - visible + 1) * 16;
+        int distance = y > 180 ? y - 180 : 180 - y;
+        int width = 338 - (distance * distance / 128);
+        const struct card_entry *entry = index ? &p->files->entries[index - 1] : NULL;
+        int glyph = !entry ? UP_ICON : entry->folder ? FOLDER_ICON : FILE_ICON;
+        display_name(name, entry ? entry->name : *folder ? ".." : "Back");
+        lv_obj_t *row = menu_row(index, y, width, 31, selected);
+        lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
+        lv_obj_add_event_cb(row, swipe, LV_EVENT_GESTURE, NULL);
+        enum type face = selected ? SELECTED : distance >= 70 ? SMALL : BODY;
+        lv_obj_t *text = text_box(y, width - 56, face, selected ? AMBER : WHITE, name, 1, selected);
+        lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_x(text, 10);
+        lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
+    }
+    char position[40];
+    snprintf(position, sizeof position, "%d / %d", focus, p->files->count);
+    label(316, 180, SMALL, AMBER, focus ? position : *folder ? "Parent folder" : "Back to menu");
+}
+
 void view_show(const struct page *p, int focus) {
     clear();
+    if (p->files) {
+        show_files(p, focus);
+        lv_refr_now(NULL);
+        return;
+    }
     label(45, 208, TITLE, p->error ? RED : GREEN, p->title);
-    if (p->message) label(74, 252, BODY, p->error ? WHITE : MUTED, p->message);
-    if (p->warning) label(104, 286, BODY, AMBER, p->warning);
+    if (p->message) {
+        int multiline = p->count == 1 && !p->warning && !p->digest;
+        /* At y=74 the round panel has room for 266 px. Keep long live
+         * statuses and failure reasons legible without scrolling them. */
+        enum type face = BODY;
+        char name[DISPLAY_BYTES];
+        const char *message = p->message;
+        if (p->digest && p->confirm) {
+            display_name(name, message);
+            message = name;
+        }
+        if (!multiline && lv_txt_get_width(message, strlen(message),
+                                           fonts[BODY].font, 0, LV_TEXT_FLAG_NONE) > 266)
+            face = SMALL;
+        text_box(multiline ? 110 : 74, 266, face, p->error ? WHITE : MUTED,
+                 message, multiline ? 3 : 1, 0);
+    }
+    if (p->warning) label(p->digest ? 98 : 104, 286, BODY, AMBER, p->warning);
     if (p->digest) {
-        label(146, 292, SMALL, MUTED, "SHA-256");
-        label(172, 300, BODY, WHITE, p->digest);
+        /* All 64 hex digits remain visible even while Cancel has focus. */
+        label(120, 292, SMALL, MUTED, "SHA-256");
+        for (int i = 0; i < 3; ++i) {
+            char line[25];
+            int n = i == 2 ? 16 : 24;
+            memcpy(line, p->digest + i * 24, n);
+            line[n] = 0;
+            label(144 + i * 23, 300, BODY, WHITE, line);
+        }
     }
 
     /* Fixed chord-safe centres. Leave the bezel clear even when the sixth
-     * item is highlighted or the title, path or digest has to scroll. */
+     * item is highlighted or a long filename scrolls. */
     int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : 42;
-    int middle = p->digest ? 245 : p->warning ? 208 : 195;
+    int middle = p->digest ? 253 : p->warning ? 208 : 195;
     int first = middle - (p->count - 1) * step / 2;
     for (int i = 0; i < p->count; ++i) {
         int y = first + i * step;
         int width = p->live_status ? 266 : y > 265 || y < 112 ? 240 : 262;
-        lv_obj_t *row = box(y, width, step - 1);
-        if (i == focus) {
-            lv_obj_set_style_border_width(row, 2, 0);
-            lv_obj_set_style_border_color(row, lv_color_hex(AMBER), 0);
-            lv_obj_set_style_radius(row, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(row, lv_color_hex(0x261e10), 0);
-            lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        }
-        lv_obj_add_event_cb(row, select_row, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *row = menu_row(i, y, width, step - 1, i == focus);
         enum type type = i == focus ? SELECTED : ITEM;
         if (p->live_status && i == 3) type = i == focus ? EMPHASIS : BODY;
-        lv_obj_t *text = label(y, p->live_status ? 195 : width - 24, type,
-                               i == focus ? AMBER : WHITE, p->row[i]);
+        lv_obj_t *text = text_box(y, p->live_status ? 195 : width - 24, type,
+                                  i == focus ? AMBER : WHITE, p->row[i], 1, i == focus);
         if (p->live_status) {
             lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)i);
             lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
@@ -176,8 +348,15 @@ void view_show(const struct page *p, int focus) {
         }
         lv_obj_clear_flag(text, LV_OBJ_FLAG_CLICKABLE);
     }
-    label(312, 202, SMALL, p->footer && !p->confirm ? MUTED : AMBER,
-          p->footer ? p->footer : KEYS);
+    if (p->footer) label(312, 202, SMALL, MUTED, p->footer);
+    else {
+        if (!p->confirm) lv_obj_set_x(label(312, 82, SMALL, AMBER, "Vol + / −"), -43);
+        lv_obj_t *key = box(312, 16, 16);
+        lv_obj_set_x(key, p->confirm ? -34 : 8);
+        lv_obj_add_event_cb(key, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)SELECT_KEY);
+        lv_obj_set_x(label(312, 76, SMALL, AMBER, p->confirm ? "Confirm" : "Select"),
+                     p->confirm ? 11 : 46);
+    }
     lv_refr_now(NULL);
 }
 

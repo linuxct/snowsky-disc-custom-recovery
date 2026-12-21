@@ -3,6 +3,7 @@
 #define DISC_STORAGE_H
 
 #include <stddef.h>
+#include <limits.h>
 #include "menu.h"
 
 const char *mount_card(void);
@@ -11,14 +12,16 @@ int card_mounted(void);
 void status_line(char text[64]);
 const char *run_job(struct job *job);
 
-/* The longest path representable by the installer's durable request. */
-#define FILE_LIMIT 256
-#define FILE_BYTES 160
-struct listing {
-    char path[FILE_LIMIT][FILE_BYTES];
-    unsigned count;
+struct card_entry {
+    char name[NAME_MAX + 1];
+    int folder;
 };
-const char *list_files(struct listing *files, int restore);
+struct listing {
+    struct card_entry *entries;
+    int count;
+};
+/* On success the caller owns entries, not a live SD mount. */
+const char *list_files(struct listing *files, const char *folder, int restore);
 const char *read_log(char *text, size_t capacity);
 
 #endif

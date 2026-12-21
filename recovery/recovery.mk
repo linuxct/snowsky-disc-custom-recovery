@@ -18,7 +18,10 @@ RLIBS := $(R)/liblvgl.a $(R)/ft/libfreetype.a
 RLINK := -pthread -Wl,--gc-sections,-rpath-link,$(R)/runtime/lib -L$(R)/runtime/usr/lib -l:libcrypto.so.1.1 -lm -ldl
 ENGINE_SRC := $(ENG)/nand.c $(ENG)/gpio.c $(ENG)/squash.c
 RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c
-RHEAD := $(wildcard recovery/*.h) $(R)/play.h recovery/recovery.mk
+LZO := .build/lzo-2.10
+INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
+LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
+RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h recovery/recovery.mk
 HOSTCC ?= cc
 
 .PHONY: recovery recovery-test
@@ -38,7 +41,7 @@ $(R)/inputs: recovery/inputs.sh
 	echo "$(STOCK_SHA)  $$tmp/stock" | sha256sum -c -; \
 	mv "$$tmp/stock" "$@"
 
-$(R)/play.h: $(SPL_DIR)/factory-play.bin spl/factory.py recovery/selector.py
+$(R)/custom-spl.h: $(SPL_DIR)/custom-spl-patch.bin spl/factory.py recovery/selector.py
 	mkdir -p $(@D)
 	PYTHONPATH=. python3 recovery/selector.py > $@
 
@@ -62,8 +65,15 @@ $(R)/runtime/.ready: $(STOCK) recovery/recovery.mk
 $(R)/evdev.o: $(R)/inputs recovery/recovery.mk
 	$(CC) $(ABI) $(UIFLAGS) -Os -c $(DRIVERS)/indev/evdev.c -o $@
 
-$(R)/recovery-ui: $(RSRC) $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
-	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s $(RSRC) $(ENGINE_SRC) $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
+$(LZO)/minilzo/minilzo.c:
+	mkdir -p .build
+	set -e; tmp=$$(mktemp .build/lzo.XXXXXXXX); trap 'rm -f "$$tmp"' EXIT; \
+	curl -fsSL https://deb.debian.org/debian/pool/main/l/lzo2/lzo2_2.10.orig.tar.gz -o "$$tmp"; \
+	echo "c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072  $$tmp" | sha256sum -c -; \
+	tar -xzf "$$tmp" -C .build lzo-2.10/include lzo-2.10/minilzo lzo-2.10/COPYING
+
+$(R)/recovery-ui: $(RSRC) $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o $(INSPECT)
+	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) $(LZOFLAGS) -s $(RSRC) $(INSPECT) $(ENGINE_SRC) $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
 
 $(RECOVERY): $(R)/recovery-ui recovery/S98FIIO_recovery recovery/package.sh
 	bash recovery/package.sh $(STOCK) $@
@@ -80,14 +90,14 @@ HOSTLINK := -Wl,--gc-sections -lcrypto
 $(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(UIFLAGS) $< $(HOSTLINK) -o $@
 
-$(R)/test_actions: tests/test_actions.c recovery/actions.c $(RHEAD) $(R)/inputs
-	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
+$(R)/test_actions: tests/test_actions.c recovery/actions.c $(RHEAD) $(R)/inputs $(INSPECT)
+	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_storage: tests/test_storage.c recovery/storage.c $(RHEAD) $(R)/inputs
-	$(HOSTCC) $(RFLAGS) $< $(HOSTLINK) -o $@
+$(R)/test_storage: tests/test_storage.c recovery/storage.c $(RHEAD) $(R)/inputs $(INSPECT)
+	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_slot: tests/test_slot.c recovery/slot.h $(R)/inputs recovery/recovery.mk
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
@@ -106,9 +116,12 @@ $(R)/test_fb.so: tests/test_fb.c recovery/recovery.mk
 	mkdir -p $(@D)
 	$(CC) $(ABI) $(RFLAGS) -fPIC -shared $< -o $@
 
-.PHONY: recovery-ui-test
+.PHONY: recovery-ui-test recovery-menus
 recovery-ui-test: $(RECOVERY) $(R)/test_menu $(R)/test_fb.so
-	bash tests/test_display.sh $(RECOVERY) $(R)
+	bash tests/test_display.sh $(RECOVERY) $(R) $(if $(filter recovery-menus,$(MAKECMDGOALS)),--review)
+
+recovery-menus: recovery-ui-test
+	$(or $(PYTHON),python3) tests/render_menus.py $(R)
 
 # Build the RAM-only hardware test from the files inside the actual image.
 # No QEMU shim or test storage implementation is linked into recovery-ui.
@@ -125,9 +138,17 @@ recovery-ram-test: recovery-ui-test $(UI_PROBES)
 	@test -n "$$SPL_CAPTURE" || { echo 'Set SPL_CAPTURE to the local 2.73 NAND dump' >&2; exit 1; }
 	$(SPL_PYTHON) tests/test_ui_boot.py
 
+$(R)/sample.squashfs $(R)/sample-recovery.squashfs: recovery/recovery.mk
+	mkdir -p $(@D)
+	set -e; tmp=$$(mktemp -d '$(R)/fixture.XXXXXXXX'); trap 'rm -rf "$$tmp"' EXIT; \
+	mkdir -p "$$tmp"/{sbin,etc/init.d}; echo init > "$$tmp/sbin/init"; \
+	ln -s sbin/init "$$tmp/linuxrc"; echo init > "$$tmp/etc/inittab"; \
+	flags=(); if [[ $(@F) = sample-recovery.squashfs ]]; then touch "$$tmp/etc/init.d/S98FIIO_recovery"; flags=(-noI); fi; \
+	mksquashfs "$$tmp" $@ -comp lzo "$${flags[@]}" -noappend -no-progress -quiet -processors 1
+
 # Optional SPL_STOCK points at a private, known factory mtd0 dump for
 # whole-partition identity and simulated erase/program fault injection.
-recovery-test: $(HOST_TESTS) recovery-ui-test
+recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-recovery.squashfs
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
 	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
 

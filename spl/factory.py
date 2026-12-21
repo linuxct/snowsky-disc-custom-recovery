@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Apply the DISC PLAY selector to a local 2.73 mtd0 dump. Offline only; no USB or flashing."""
+"""Apply the Custom SPL patch to a local DISC 2.73 SPL dump. Offline only; no USB or flashing."""
 import argparse
 import hashlib
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 import stat
 import sys
 
-SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/factory-play.bin'
+SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/custom-spl-patch.bin'
 MTD0_SIZE = 2 << 20
 STOCK_SHA = '55653576e5fc4dbd680203f4250ecd77d249d37ed775377453ea2f164f263a27'
 PATCHED_SHA = '89b8c943b1ea27a4e85262a3ae72ee77fb1d941253b64ba3a770b7619c01c2e0'
@@ -82,7 +82,7 @@ def main(argv=None):
     image = read_dump(args.dump)
     candidate = patch(image, SELECTOR.read_bytes())
     if candidate is None:
-        print('Known PLAY selector already present. No output written.')
+        print('Custom SPL already present. No output written.')
         return
     print(f'Known factory SPL. Patched candidate SHA-256: {PATCHED_SHA}')
     print('Offline analysis only. Not validated for NAND boot or USB launch. Do not flash.')

@@ -22,7 +22,7 @@ static int read_boot(u32 *dst, u32 blocks) {
     return OK;
 }
 
-#ifdef INSTALL_PLAY
+#ifdef INSTALL_CUSTOM_SPL
 #include "sha256.h"
 
 /* The on-device gate is independent of the host's whole-mtd0 SHA-256.
@@ -30,10 +30,10 @@ static int read_boot(u32 *dst, u32 blocks) {
 static const u8 stock_block[32] =
     "\xfe\x42\x53\x19\xde\x19\x2c\xe1\xbb\xef\xe1\x06\x5e\x41\x9a\xd7"
     "\xfb\x05\x43\x43\xd4\x8e\x98\xdb\x7b\xdf\xac\x9d\x98\xd9\x31\x23";
-static const u8 play_block[32] =
+static const u8 custom_block[32] =
     "\x93\x2d\x67\x12\x98\x7c\x73\x6e\xaf\x49\xde\xc0\x96\x78\x5c\xf8"
     "\xbb\xde\x13\x8b\xbf\x99\x66\x8c\xb4\xec\x6a\xa4\x49\xd9\x12\x37";
-extern const u8 selector[0xcc]; /* factory-play.S, never the USB diagnostic */
+extern const u8 selector[0xcc]; /* custom-spl-patch.S, never the USB diagnostic */
 
 static int block_matches(const u32 *data, const u8 *expected) {
     struct sha256 ctx;
@@ -61,7 +61,7 @@ static int program_boot(u32 protection) {
     return OK;
 }
 
-static int install_play(u32 protection) {
+static int install_custom_spl(u32 protection) {
     if (M->flag == RECOVERY) return PENDING;
     if (M->expected_id != M->id || M->expected != M->flag) return CHANGED;
     if (!(protection & A0_PROTECT)) return UNPROTECTED;
@@ -77,7 +77,7 @@ static int install_play(u32 protection) {
     image[9] = 0x20;
     image[15] = 0x24;
     __asm__ volatile("sync" ::: "memory");
-    if (!block_matches(BOOT_DATA, play_block)) return BOOT_CANDIDATE;
+    if (!block_matches(BOOT_DATA, custom_block)) return BOOT_CANDIDATE;
     sample();
     if (M->held != PLAY || M->bouncing) return BUTTON;
 
@@ -90,6 +90,6 @@ static int install_play(u32 protection) {
      * this writer with the read-only binary and checks all 16 blocks. */
     err = read_boot(SNAPSHOT, 1);
     if (err) return err;
-    return block_matches(SNAPSHOT, play_block) ? OK : VERIFY;
+    return block_matches(SNAPSHOT, custom_block) ? OK : VERIFY;
 }
 #endif

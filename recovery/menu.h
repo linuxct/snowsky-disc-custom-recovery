@@ -4,11 +4,12 @@
 
 #include "actions.h"
 
-#define KEYS "Vol + / −    ·    Play"
 #define ROWS 6
 struct page {
     const char *title, *message, *warning, *digest, *footer;
     const char *row[ROWS];
+    const struct listing *files; /* Explorer uses a sliding window, not row[]. */
+    int restore;
     int count, error, confirm, live_status;
 };
 
@@ -31,6 +32,7 @@ void recovery_menu(const char *lock_error);
 int view_init(void);
 void view_show(const struct page *page, int focus);
 void view_busy(const char *title, const char *message);
+enum { SWIPE_NEXT = -2, SWIPE_PREV = -3 };
 int view_tapped(void);
 
 #endif

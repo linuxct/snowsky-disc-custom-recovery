@@ -3,47 +3,25 @@
  * and first-erase barrier verbatim, not a second on-device protocol. */
 #include "session.c"
 #include "actions.h"
+#include "card.h"
 
 #define SNAPSHOT_PREFIX (&(MAIN_BACKUPS "/")[sizeof CARD])
 
-/* A loose snapshot has no trusted request size. Require exactly the span
- * the backup writer would have copied, not a padded partition dump. */
-static const char *check_snapshot_span(const struct image *img) {
-    unsigned char *block = malloc(BLOCK_SIZE_BYTES);
-    if (!block) return "Out of memory";
-    uint32_t span;
-    const char *err = image_read_block(img, 0, block);
-    if (!err) err = image_main_span(block, img->size, &span);
-    free(block);
-    if (!err && span != img->size) err = "Wrong OS backup size";
-    return err;
-}
-
 static const char *open_selection(struct image *img, const struct request *req,
                                   const char *relative, int restore) {
-    if (strlen(relative) >= sizeof req->path) return "Invalid card path";
-    for (const unsigned char *p = (const unsigned char *)relative; *p; ++p)
-        if (*p < 32 || *p == 127) return "Invalid card path";
-    const char *base = strrchr(relative, '/');
-    const char *parent = base ? CARD "/" APP_FOLDER : CARD;
-    base = base ? base + 1 : relative;
-    if (restore) {
-        parent = MAIN_BACKUPS;
-        if (strncmp(relative, SNAPSHOT_PREFIX, strlen(SNAPSHOT_PREFIX)) ||
-            base != relative + strlen(SNAPSHOT_PREFIX) ||
-            strspn(base, "0123456789abcdefABCDEF") != 64 ||
-            strcmp(base + 64, ".squashfs")) return "Invalid OS backup path";
-    } else if (!valid_path(relative)) {
-        return "Invalid card path";
-    }
-
-    /* No intermediate symlink, including for the optional checksum. Pin the
-     * directory for both opens and verify the selected card inode. The engine
-     * retains the image fd and rechecks every block against the reviewed SHA. */
-    int dir = open(parent, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+    if (*relative == '/' || strlen(relative) >= PATH_MAX) return "Invalid card path";
+    const char *slash = strrchr(relative, '/');
+    const char *base = slash ? slash + 1 : relative;
+    /* A v1/v2 applet request can name a digest-shaped install image.
+     * Keep its approved path and digest, not the manual picker's grouping. */
+    if (strlen(base) > NAME_MAX || (!candidate(base, restore) &&
+        (restore || req->state == NO_REQUEST || strcmp(relative, req->path) || !valid_path(relative))))
+        return "Invalid image name";
+    /* Keep both image and checksum lookups relative to the verified folder. */
+    int dir = card_folder(relative, slash ? (size_t)(slash - relative) : 0);
     if (dir < 0) return "Cannot open card folder";
     struct stat card, selected, opened;
-    char path[sizeof req->path + 32];
+    char path[NAME_MAX + 32];
     int n = snprintf(path, sizeof path, "/proc/self/fd/%d/%s", dir, base);
     if (n < 0 || (size_t)n >= sizeof path || lstat(CARD, &card) || !S_ISDIR(card.st_mode) ||
         fstatat(dir, base, &selected, AT_SYMLINK_NOFOLLOW) || !S_ISREG(selected.st_mode) ||
@@ -62,13 +40,13 @@ static const char *open_selection(struct image *img, const struct request *req,
         if (!err && restore) {
             char sha[65];
             sha_text(img->sha, sha);
-            if (strncasecmp(base, sha, 64) ||
+            if ((digest_name(base) && strncasecmp(base, sha, 64)) ||
                 (img->size > MAIN_MAX && (img->size != req->backup_size ||
                                          memcmp(img->sha, req->backup_sha, SHA_LEN))))
                 err = "Invalid OS backup";
         }
         if (!err) err = check_checksum(path, img->sha);
-        if (!err) err = restore ? check_snapshot_span(img) : image_check_header(img);
+        if (!err) err = inspect_main(img->fd, img->size, img, restore);
         if (err) close(img->fd);
     }
     close(dir);
@@ -118,6 +96,58 @@ static const char *select_slot(struct nand *ota, int recovery) {
     return err ? err : nand_flag(ota, recovery);
 }
 
+/* The applet's v2 record permits a basename or APP_FOLDER/basename only.
+ * Pin longer explorer paths by digest in that same checksummed record.
+ * Only an idle manual selection can write the locator, never a retry. */
+#define SOURCE_FILE STATE_DIR "/.disc-source"
+#define SOURCE_KEY "@disc-source-"
+
+static int is_locator(const char *path) {
+    return !strncmp(path, SOURCE_KEY, sizeof SOURCE_KEY - 1) &&
+           digest_name(path + sizeof SOURCE_KEY - 1);
+}
+
+static int source_key(char *key, size_t capacity, const char *path) {
+    unsigned char sha[SHA_LEN];
+    char hex[65];
+    if (hash_block(path, strlen(path), sha)) return -1;
+    sha_text(sha, hex);
+    int n = snprintf(key, capacity, SOURCE_KEY "%s.squashfs", hex);
+    return n < 0 || (size_t)n >= capacity ? -1 : 0;
+}
+
+static int read_source(const struct request *req, char path[PATH_MAX]) {
+    int fd = open(SOURCE_FILE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -1;
+    struct stat st;
+    ssize_t n = fstat(fd, &st) || !S_ISREG(st.st_mode) ? -1 : read(fd, path, PATH_MAX);
+    close(fd);
+    if (n <= 0 || n >= PATH_MAX || n != st.st_size || memchr(path, 0, n)) return -1;
+    path[n] = 0;
+    char key[sizeof req->path];
+    return source_key(key, sizeof key, path) || strcmp(key, req->path) ? -1 : 0;
+}
+
+static const char *remember_source(struct request *req, const char *path, int restore) {
+    size_t n = strlen(path);
+    if (!restore && n < sizeof req->path && valid_path(path) && !is_locator(path)) {
+        strcpy(req->path, path);
+        return NULL;
+    }
+    if (source_key(req->path, sizeof req->path, path)) return "Cannot hash image path";
+    char tmp[] = SOURCE_FILE ".XXXXXX";
+    int fd = mkstemp(tmp);
+    if (fd < 0) return "Cannot stage image path";
+    ssize_t written = write(fd, path, n);
+    if (durable_close(fd) || written != (ssize_t)n || rename(tmp, SOURCE_FILE)) {
+        unlink(tmp);
+        return "Cannot save image path";
+    }
+    char check[PATH_MAX];
+    if (flush_dir(STATE_DIR) || read_source(req, check)) return "Cannot verify image path";
+    return NULL;
+}
+
 static const char *apply_selection(struct request *req, const char *relative, int restore,
                                    const unsigned char approved[SHA_LEN], uint64_t pinned_size) {
     struct image img;
@@ -133,14 +163,13 @@ static const char *apply_selection(struct request *req, const char *relative, in
     if (!err) err = nand_fits(target, img.size);
     if (!err) err = check_power();
     if (!err && req->state == NO_REQUEST) {
-        /* Manual approval never creates READY. v2 permits a basename but
-         * not the backups directory; the digest identifies that snapshot. */
+        /* Manual approval never creates READY. */
         memcpy(req->magic, "DISC-v2", 8);
         req->state = CHECKING;
         req->size = img.size;
         memcpy(req->sha, img.sha, SHA_LEN);
-        strcpy(req->path, restore ? relative + strlen(SNAPSHOT_PREFIX) : relative);
-        err = publish_request(req);
+        err = remember_source(req, relative, restore);
+        if (!err) err = publish_request(req);
     }
     /* A replacement is volatile. Preserve the original retry identity and
      * never snapshot potentially partial NAND, even on legacy v1 retries. */
@@ -154,6 +183,7 @@ static const char *apply_selection(struct request *req, const char *relative, in
     if (!err) err = image_check_written_main();
     if (!err) err = select_slot(ota, 0);
     if (!err) err = clear_request();
+    if (!err && is_locator(req->path)) unlink(SOURCE_FILE);
     nand_close(ota);
     return err;
 }
@@ -178,6 +208,12 @@ const char *os_retry(void) {
     struct request req;
     enum install_state state = read_request(&req);
     if (state != CHECKING && state != RUNNING) return "No interrupted install";
+    if (is_locator(req.path)) {
+        char path[PATH_MAX];
+        if (read_source(&req, path)) return "Cannot verify image path";
+        const char *base = strrchr(path, '/');
+        return apply_selection(&req, path, candidate(base ? base + 1 : path, 1), req.sha, req.size);
+    }
     /* Never prefer a loose RETRY.SQUASHFS over the authorized file. A
      * manual restore can also resume by its own content-addressed name. */
     char sha[65];
@@ -206,7 +242,11 @@ static const char *boot_slot(int recovery) {
 const char *os_boot_main(void) {
     enum install_state state = install_state();
     if (state == NO_REQUEST) return boot_slot(0);
-    if (state == CHECKING || state == READY) return cancel_install();
+    if (state == CHECKING || state == READY) {
+        const char *err = cancel_install();
+        if (!err) unlink(SOURCE_FILE);
+        return err;
+    }
     return "MainOS may be incomplete";
 }
 

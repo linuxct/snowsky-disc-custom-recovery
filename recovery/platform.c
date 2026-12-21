@@ -114,7 +114,7 @@ static int read_buttons(void) {
 }
 
 /* x2000_key can deliver both halves of a short press at release. Only its
- * three short codes are edges; never fold repeats or gestures into PLAY. */
+ * three short codes are edges; never turn repeats or gestures into selections. */
 static int event_mask(const struct input_event *events, size_t count) {
     int press = 0;
     for (size_t i = 0; i < count; ++i) {

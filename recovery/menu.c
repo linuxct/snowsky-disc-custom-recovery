@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "menu.h"
 #include "storage.h"
@@ -14,31 +15,29 @@ static int confirm(const char *title, const char *message, const char *warning,
                    const char *sha, const char *action) {
     struct page p = {.title = title, .message = message, .warning = warning,
                      .digest = sha, .row = {"Cancel", action}, .count = 2,
-                     .confirm = 1, .footer = "Play to confirm"};
+                     .confirm = 1};
     return choose(&p, 0) == 1;
 }
 
-/* Bounded pages also work on a touch-only device. All labels are copied by
- * LVGL and entries refer to the same immutable listing until confirmation. */
-static int browse(const char *title, const char *const *labels, int count, int last) {
+static int browse_log(const char *const *labels, int count) {
     enum { PER_PAGE = ROWS - 3 };
     int pages = (count + PER_PAGE - 1) / PER_PAGE;
-    int number = last ? pages - 1 : 0;
+    int number = pages - 1;
     for (;;) {
         char position[40];
         snprintf(position, sizeof position, "Page %d of %d", number + 1, pages);
-        struct page p = {.title = title, .message = position};
+        struct page p = {.title = "Recovery log", .message = position};
         int start = number * PER_PAGE;
         int n = count - start < PER_PAGE ? count - start : PER_PAGE;
         for (int i = 0; i < n; ++i) p.row[p.count++] = labels[start + i];
         int next = -1;
         if (number + 1 < pages) {
             next = p.count;
-            p.row[p.count++] = last ? "Newer" : "Next";
+            p.row[p.count++] = "Newer";
         }
-        if (number) p.row[p.count++] = last ? "Older" : "Previous";
+        if (number) p.row[p.count++] = "Older";
         p.row[p.count++] = "Back";
-        int pick = choose(&p, last ? n - 1 : 0);
+        int pick = choose(&p, n - 1);
         if (pick < n) return start + pick;
         if (pick == p.count - 1) return -1;
         number += pick == next ? 1 : -1;
@@ -62,7 +61,7 @@ static void show_log(void) {
         end = begin;
     }
     if (first == 96) { notice("Recovery log", "Log is empty", NULL, 0); return; }
-    int i = browse("Recovery log", lines + first, 96 - first, 1);
+    int i = browse_log(lines + first, 96 - first);
     if (i >= 0) notice("Log entry", lines[first + i], NULL, 0);
 }
 
@@ -82,61 +81,111 @@ static const char *flash(struct job *job) {
     return err;
 }
 
+/* Entry zero goes up one level; it exits only at the card root. Never
+ * append '..' to a pathname or keep an SD descriptor open across input. */
+static int explore(const char *title, int restore, char path[PATH_MAX]) {
+    char returning[NAME_MAX + 1] = "";
+    path[0] = 0;
+    for (;;) {
+        struct listing list;
+        const char *err = list_files(&list, path, restore);
+        if (err) { notice(title, err, NULL, 1); return 0; }
+        struct page p = {.title = title, .message = path, .files = &list,
+                         .count = list.count + 1, .restore = restore};
+        int focus = list.count ? 1 : 0;
+        if (*returning) {
+            for (int i = 0; i < list.count; ++i)
+                if (list.entries[i].folder && !strcmp(returning, list.entries[i].name)) {
+                    focus = i + 1;
+                    break;
+                }
+            returning[0] = 0;
+        }
+        int pick = choose(&p, focus);
+        if (!pick) {
+            free(list.entries);
+            if (!*path) return 0;
+            char *slash = strrchr(path, '/');
+            strcpy(returning, slash ? slash + 1 : path);
+            if (slash) *slash = 0;
+            else *path = 0;
+            continue;
+        }
+        const struct card_entry *item = &list.entries[pick - 1];
+        size_t used = strlen(path), n = strlen(item->name);
+        if (used + !!used + n >= PATH_MAX) {
+            free(list.entries);
+            notice(title, "SD path too long", NULL, 1);
+            continue;
+        }
+        if (used) path[used++] = '/';
+        memcpy(path + used, item->name, n + 1);
+        int directory = item->folder;
+        free(list.entries);
+        if (!directory) return 1;
+    }
+}
+
 static const char *select_image(int restore) {
-    static struct listing files;
-    const char *names[FILE_LIMIT];
+    char path[PATH_MAX];
     const char *title = restore ? "Restore" : "Install image";
-    unsigned char sha[SHA_LEN];
-    int index = 0;
+    const char *name;
     if (restore && install_state() == RUNNING) {
+        unsigned char sha[SHA_LEN];
         if (!main_backup_sha(sha)) {
             notice("Restore", "No verified backup", NULL, 1);
             return NULL;
         }
         char pin[65];
         sha_text(sha, pin);
-        snprintf(files.path[0], FILE_BYTES, "mainos-backups/%s.squashfs", pin);
-        names[0] = "Previous MainOS";
+        snprintf(path, sizeof path, "mainos-backups/%s.squashfs", pin);
+        name = "Previous MainOS";
     } else {
-        const char *err = list_files(&files, restore);
-        if (err) { notice(title, err, NULL, 1); return NULL; }
-        for (unsigned i = 0; i < files.count; ++i)
-            names[i] = restore ? strrchr(files.path[i], '/') + 1 : files.path[i];
-        index = browse(title, names, files.count, 0);
-        if (index < 0) return NULL;
+        if (!explore(title, restore, path)) return NULL;
+        const char *slash = strrchr(path, '/');
+        name = slash ? slash + 1 : path;
     }
-    struct job job = {.op = REVIEW, .restore = restore, .file = files.path[index]};
+    struct job job = {.op = REVIEW, .restore = restore, .file = path};
     const char *err = perform(&job, "Checking image");
     if (err) { notice("Check failed", err, NULL, 1); return NULL; }
     char digest[65];
     sha_text(job.sha, digest);
-    if (!confirm(title, names[index], "This replaces MainOS",
+    if (!confirm(title, name, "This replaces MainOS",
                  digest, restore ? "Restore MainOS" : "Install")) return NULL;
     job.op = APPLY;
     return flash(&job);
+}
+
+static void custom_spl_status(const char *title) {
+    const struct page p = {.title = title, .message = "Custom SPL installed",
+                           .warning = "Hold PLAY for Recovery", .footer = "Default: MainOS",
+                           .row = {"Back"}, .count = 1};
+    choose(&p, 0);
 }
 
 static void bootloader(int restore) {
     struct job job = {.op = CHECK_SPL};
     const char *err = perform(&job, "Checking SPL");
     if (err) { notice("SPL unavailable", err, NULL, 1); return; }
-    if (job.installed == (restore ? BOOT_STOCK : BOOT_PLAY)) {
-        notice("No change", restore ? "Stock SPL already installed" : "Play boot already installed", NULL, 0);
+    if (job.installed == (restore ? BOOT_STOCK : BOOT_CUSTOM)) {
+        if (restore) notice("No change", "Stock SPL already installed", NULL, 0);
+        else custom_spl_status("No change");
         return;
     }
-    if (job.installed != (restore ? BOOT_PLAY : BOOT_STOCK)) {
-        notice("Stopped", "Unrecognized bootloader", NULL, 1);
+    if (job.installed != (restore ? BOOT_CUSTOM : BOOT_STOCK)) {
+        notice("Stopped", "Unrecognized SPL", NULL, 1);
         return;
     }
-    if (!confirm(restore ? "Restore SPL" : "Play at boot",
-                 restore ? "Remove Play boot from SPL" : "Hold Play to open Recovery",
+    if (!confirm(restore ? "Restore SPL" : "Custom SPL",
+                 restore ? "Remove Custom SPL" : "Hold PLAY for Recovery",
                  "Power loss can prevent boot", NULL,
-                 restore ? "Restore stock SPL" : "Install modified SPL")) return;
+                 restore ? "Restore stock SPL" : "Install Custom SPL")) return;
     job.op = CHANGE_SPL;
     err = perform(&job, "Writing SPL");
     if (spl_unsafe()) return;
     if (err) notice("SPL failed", err, NULL, 1);
-    else notice("SPL verified", restore ? "Stock SPL restored" : "Hold Play to open Recovery", NULL, 0);
+    else if (restore) notice("SPL verified", "Stock SPL restored", NULL, 0);
+    else custom_spl_status("SPL verified");
 }
 
 static void change_boot(int recovery) {
@@ -203,7 +252,7 @@ void recovery_menu(const char *lock_error) {
             int unsafe = spl_unsafe();
             struct page stopped = {.title = "Recovery locked", .error = 1,
                 .message = unsafe ? "SPL verification failed" : "Invalid install record",
-                .warning = unsafe ? "Do not reboot · USB repair needed" : "MainOS state unknown",
+                .warning = unsafe ? "Do not reboot · USB repair" : "MainOS state unknown",
                 .row = {"View log", "Eject SD"}, .count = 2};
             if (choose(&stopped, 0) == 0) show_log();
             else {
@@ -218,7 +267,7 @@ void recovery_menu(const char *lock_error) {
             continue;
         }
         const struct page home = {.title = "Disc Recovery", .live_status = 1, .count = 6,
-            .row = {"Install", "Backup", "Restore", "Install Recovery menu", "Advanced", "Reboot"}};
+            .row = {"Install", "Backup", "Restore", "Install Custom SPL", "Advanced", "Reboot"}};
         focus = choose(&home, focus);
         const char *err = NULL;
         switch (focus) {

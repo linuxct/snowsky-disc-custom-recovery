@@ -199,7 +199,7 @@ static void gates(void) {
     }
     for (enum fault f = MOVED; f <= FAILED; ++f) {
         reset(f);
-        enum boot_image live = BOOT_PLAY;
+        enum boot_image live = BOOT_CUSTOM;
         assert(spl_review(&live) && live == BOOT_UNKNOWN);
         assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
     }
@@ -212,7 +212,7 @@ static void transactions(void) {
     reset(NONE);
     enum boot_image live;
     assert(!spl_review(&live) && live == BOOT_STOCK);
-    assert(spl_apply(BOOT_PLAY) && !erases);
+    assert(spl_apply(BOOT_CUSTOM) && !erases);
     assert(!symlink("absent", BOOT_BACKUP));
     assert(spl_apply(BOOT_STOCK) && !erases);
     assert(!unlink(BOOT_BACKUP));
@@ -231,11 +231,11 @@ static void transactions(void) {
     reset(NONE);
     assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
     assert(!rename(BOOT_BACKUP, "saved"));
-    assert(!spl_review(&live) && live == BOOT_PLAY);
-    assert(spl_apply(BOOT_STOCK) && spl_apply(BOOT_PLAY) && erases == 1);
+    assert(!spl_review(&live) && live == BOOT_CUSTOM);
+    assert(spl_apply(BOOT_STOCK) && spl_apply(BOOT_CUSTOM) && erases == 1);
     assert(!rename("saved", BOOT_BACKUP));
     erases = 0;
-    assert(!spl_apply(BOOT_PLAY) && erases == 1 && !spl_unsafe());
+    assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
     assert(!memcmp(original, chip, sizeof chip));
     for (enum fault f = ERASE; f <= VERIFY_ECC; ++f) {
         reset(f);

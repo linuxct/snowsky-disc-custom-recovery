@@ -81,10 +81,10 @@ class Install(unittest.TestCase):
         self.rescue = Path(d) / 'stock'
         stock.prepare(self.source, Path(os.environ['SPL_CLONER']), self.rescue)
 
-    def request(self, confirmation='INSTALL PLAY'):
+    def request(self, confirmation='INSTALL CUSTOM SPL'):
         self.board.keys = itertools.chain([0] * 40, itertools.repeat(run.PLAY))
         with patch('builtins.input', return_value=confirmation):
-            run.install_play(self.rom, self.rescue)
+            run.install_custom_spl(self.rom, self.rescue)
 
     def test_only_first_block_then_independent_read_and_skip(self):
         b = self.board
@@ -102,8 +102,8 @@ class Install(unittest.TestCase):
         self.assertFalse(set(b.commands) & {0x1f, 0x06, 0x02, 0xd8, 0x10})
 
     def test_read_only_probe_rejects_all_flash_commands(self):
-        run.install_play(self.rom, None)
-        for command in (run.WRITE_PLAY, run.SET):
+        run.install_custom_spl(self.rom, None)
+        for command in (run.WRITE_CUSTOM_SPL, run.SET):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
                 self.rom.step(command, run.MAIN, self.board.id)
         self.assertFalse(self.board.changes)
@@ -129,44 +129,44 @@ class Install(unittest.TestCase):
 
     def test_writer_independently_rechecks_before_erase(self):
         b = self.board
-        self.rom.install_probe('install-play')
+        self.rom.install_probe('install-custom-spl')
         b.keys = itertools.repeat(run.PLAY)
         for field, value, reason in [('id', 0xc222, 'unsupported'), ('bad_marker', 1, 'bad physical'),
                                      ('bad_marker', 64, 'bad physical'), ('block', run.record(run.RECOVERY), 'pending'),
                                      ('block', run.record(run.BACKUP), 'flag or chip changed')]:
             with self.subTest(field=field, value=reason), patch.object(b, field, value):
                 with self.assertRaisesRegex(RuntimeError, reason + '.*erase_attempted=0'):
-                    self.rom.step(run.WRITE_PLAY, run.MAIN, 0xc892)
+                    self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, 0xc892)
         for page, status in [(2, 0x10), (100, 0x20), (77, 0x30)]:
             with patch.dict(b.boot_ecc, {page: status}):
                 with self.assertRaisesRegex(RuntimeError, 'ECC not clean.*erase_attempted=0'):
-                    self.rom.step(run.WRITE_PLAY, run.MAIN, b.id)
+                    self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
                 self.assertEqual(b.reads[-1], page)
         for index in (15, 0x2940, -1):
             b.boot[index] ^= 1
             with self.assertRaisesRegex(RuntimeError, 'no longer stock.*erase_attempted=0'):
-                self.rom.step(run.WRITE_PLAY, run.MAIN, b.id)
+                self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
             b.boot[index] ^= 1
         b.keys = itertools.chain([run.PLAY] * 8, itertools.repeat(0))
-        with self.assertRaisesRegex(RuntimeError, 'PLAY not held.*erase_attempted=0'):
-            self.rom.step(run.WRITE_PLAY, run.MAIN, b.id)
+        with self.assertRaisesRegex(RuntimeError, 'button not held.*erase_attempted=0'):
+            self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
         b.keys = itertools.repeat(run.PLAY)
         b.features[0xa0] = 0
         with self.assertRaisesRegex(RuntimeError, 'protection already off.*erase_attempted=0'):
-            self.rom.step(run.WRITE_PLAY, run.MAIN, b.id)
+            self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
         self.assertFalse(b.changes)
         self.assertNotIn(0x1f, b.commands)
 
     def test_erase_program_and_readback_failures_stop_without_retry(self):
         b = self.board
-        self.rom.install_probe('install-play')
+        self.rom.install_probe('install-custom-spl')
         b.keys = itertools.repeat(run.PLAY)
         for error, writes in [('erase', 0), ('program', 4), ('readback', 10)]:
             b.changes.clear()
             b.boot[:] = self.stock
             b.failure = error
             with self.assertRaisesRegex(RuntimeError, error + '.*erase_attempted=1'):
-                self.rom.step(run.WRITE_PLAY, run.MAIN, b.id)
+                self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
             self.assertEqual(b.features[0xa0], 0x38)
             self.assertEqual(b.changes.count((0xd8, 0)), 1)
             self.assertEqual(len(b.changes), writes + 1)

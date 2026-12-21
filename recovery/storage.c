@@ -7,6 +7,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include "storage.h"
+#include "card.h"
 
 #define LOG_FILE CARD "/disc-recovery.log"
 static int mounted;
@@ -110,7 +111,7 @@ static const char *mount_log(void) {
 }
 
 const char *run_job(struct job *job) {
-    if (spl_unsafe()) return "Bootloader not verified";
+    if (spl_unsafe()) return "SPL not verified";
     const char *err = eject_card();
     if (err) return err;
     if (job->op == CHECK_SPL) return spl_review(&job->installed);
@@ -139,17 +140,24 @@ const char *run_job(struct job *job) {
     return err ? err : unmount;
 }
 
-static int compare_paths(const void *a, const void *b) { return strcmp(a, b); }
+static int compare_entries(const void *a, const void *b) {
+    const struct card_entry *x = a, *y = b;
+    if (x->folder != y->folder) return y->folder - x->folder;
+    int order = strcasecmp(x->name, y->name);
+    return order ? order : strcmp(x->name, y->name);
+}
 
-static const char *scan(struct listing *files, const char *dir, const char *prefix, int backup) {
-    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT && *prefix ? NULL : "Cannot open image folder";
-    DIR *d = fdopendir(fd);
+static const char *scan(struct listing *files, const char *folder, int restore) {
+    int fd = card_folder(folder, strlen(folder));
+    if (fd < 0) return "Cannot open SD folder";
+    struct stat root;
+    DIR *d = fstat(fd, &root) ? NULL : fdopendir(fd);
     if (!d) {
         close(fd);
-        return "Cannot read image folder";
+        return "Cannot read SD folder";
     }
     const char *err = NULL;
+    int capacity = 0;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(d);
@@ -158,36 +166,46 @@ static const char *scan(struct listing *files, const char *dir, const char *pref
             break;
         }
         const char *name = entry->d_name;
-        const char *ext = strrchr(name, '.');
-        if (*name == '.' || !ext || strcasecmp(ext, ".squashfs") ||
-            !strcasecmp(name, RECOVERY_IMG) || strchr(name, '\\')) continue;
-        if (backup && (ext - name != 64 || strspn(name, "0123456789abcdef") != 64)) continue;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         struct stat st;
-        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) continue;
-        if (files->count == FILE_LIMIT) { err = "Too many images (max 256)"; break; }
-        if (strlen(prefix) + strlen(name) >= FILE_BYTES) { err = "Image name too long"; break; }
-        /* No controls, invalid UTF-8 or bidi overrides in LVGL labels. */
-        const unsigned char *p = (const unsigned char *)name;
-        while (*p >= 32 && *p <= 126) ++p;
-        if (*p) { err = "Use ASCII image names"; break; }
-        char *out = files->path[files->count++];
-        strcpy(out, prefix);
-        strcat(out, name);
+        if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) || st.st_dev != root.st_dev) continue;
+        int directory = S_ISDIR(st.st_mode);
+        if (!directory) {
+            if (!S_ISREG(st.st_mode) || !candidate(name, restore) || st.st_size > (off_t)MAIN_MAX) continue;
+            int image = openat(fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY);
+            if (image < 0) continue;
+            const char *invalid = inspect_main(image, st.st_size, NULL, restore);
+            close(image);
+            if (invalid) continue;
+        }
+        if (strlen(name) > NAME_MAX) { err = "SD name too long"; break; }
+        if (files->count == capacity) {
+            /* Do not silently truncate listings or hold an open directory
+             * while waiting for input or after SD replacement. */
+            if (capacity == 16384) { err = "Too many entries in folder"; break; }
+            capacity = capacity ? capacity * 2 : 16;
+            void *more = realloc(files->entries, capacity * sizeof *files->entries);
+            if (!more) { err = "Out of memory"; break; }
+            files->entries = more;
+        }
+        struct card_entry *item = &files->entries[files->count++];
+        strcpy(item->name, name);
+        item->folder = directory;
     }
     closedir(d);
     return err;
 }
 
-const char *list_files(struct listing *files, int restore) {
-    files->count = 0;
+const char *list_files(struct listing *files, const char *folder, int restore) {
+    *files = (struct listing){0};
     const char *err = mount_card();
-    if (!err && restore) err = scan(files, MAIN_BACKUPS, "mainos-backups/", 1);
-    if (!err && !restore) err = scan(files, CARD, "", 0);
-    if (!err && !restore) err = scan(files, CARD "/" APP_FOLDER, APP_FOLDER "/", 0);
+    if (!err) err = scan(files, folder, restore);
     const char *unmount = eject_card();
-    if (err || unmount) return err ? err : unmount;
-    if (!files->count) return restore ? "No MainOS backups" : "No .squashfs images";
-    qsort(files->path, files->count, sizeof files->path[0], compare_paths);
+    if (err || unmount) {
+        free(files->entries);
+        return err ? err : unmount;
+    }
+    if (files->count > 1) qsort(files->entries, files->count, sizeof *files->entries, compare_entries);
     return NULL;
 }
 

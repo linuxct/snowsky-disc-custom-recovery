@@ -19,6 +19,7 @@ install -m644 "$build"/nunito/{Nunito-*.ttf,OFL.txt} "$sdk/freetype/FTL.TXT" "$s
 install -m644 "$sdk/lvgl/LICENSE" "$share/LVGL.txt"
 install -m644 "$sdk/lv_drivers/LICENSE" "$share/lv_drivers.txt"
 install -m644 .build/engine/LICENSE "$share/AGPL-3.0.txt"
+install -m644 .build/lzo-2.10/COPYING "$share/miniLZO.txt"
 mksquashfs "$root" "$out.part" -comp lzo -b 131072 -noappend -no-progress -all-root \
     -root-mode 755 -pseudo-override -p 'run/dbus m 755 1001 1001' -p 'var/www m 755 33 33' \
     -p 'bin/busybox m 4755 0 0' -p 'usr/libexec/dbus-daemon-launch-helper m 4755 0 0' >/dev/null

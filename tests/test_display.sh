@@ -24,7 +24,7 @@ run=(timeout 20 bwrap --die-with-parent --unshare-all --clearenv --ro-bind "$tmp
      --ro-bind "$build/test_menu" /tmp/test_menu --ro-bind "$build/test_fb.so" /tmp/test_fb.so
      /tmp/qemu -cpu P5600 -E LD_PRELOAD=/tmp/test_fb.so)
 echo 'QEMU linux-user: DISC Recovery framebuffer and GPIO replay (not a kernel boot)'
-"${run[@]}" /tmp/test_menu
+"${run[@]}" /tmp/test_menu "${@:3}"
 mv work/.build/recovery/*.bgra "$build/"
 truncate -s 1036800 padding
 cat work/.build/recovery/startup.raw padding >expected

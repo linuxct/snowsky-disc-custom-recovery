@@ -3,12 +3,16 @@
  * navigation and storage operations: this also runs on the DISC itself. */
 #define _GNU_SOURCE
 #include "../recovery/platform.c"
+#include "menu.h"
 static enum key scripted_poll(void);
+static void capture_busy(const char *title, const char *message);
+#define view_busy capture_busy
 #define platform_poll scripted_poll
 #define main hardware_main
 #include "../recovery/main.c"
 #undef main
 #undef platform_poll
+#undef view_busy
 #include <assert.h>
 #include <setjmp.h>
 #include <string.h>
@@ -17,7 +21,11 @@ static lv_color_t frame[SIDE][SIDE];
 static enum install_state state;
 static enum boot_image spl;
 static int unsafe, mounted, injected, saved, writes, reviewed, restored, rebooted;
-static const char *sequence;
+static const char *sequence, *capture;
+static int collect, missing_backup, no_sd, busy_sd, no_gauge, empty, many;
+static enum operation fail_op;
+static const char *failure;
+static const char *expected_path;
 static jmp_buf end;
 
 static void snapshot(void) {
@@ -42,6 +50,28 @@ static void shot(const char *name) {
             if (dx * dx + dy * dy >= 180 * 180) assert(frame[y][x].full == frame[0][0].full);
         }
     }
+}
+
+static void capture_busy(const char *title, const char *message) {
+    view_busy(title, message);
+    if (collect) shot(!strcmp(title, "Rebooting") ? message : title);
+}
+
+/* Compare every pixel over time. A nonzero centre permits motion only
+ * within that row and requires it to actually scroll. */
+static void check_motion(int centre) {
+    snapshot();
+    for (int i = 0; i < 10; ++i) { lv_tick_inc(100); lv_timer_handler(); }
+    const lv_color_t *pixels = (const lv_color_t *)memory;
+    unsigned changed = 0;
+    for (int y = SIDE - 1; y >= 0; --y) {
+        for (int x = SIDE - 1; x >= 0; --x) {
+            if (frame[y][x].full == (pixels++)->full) continue;
+            assert(centre && abs(y - centre) < 20);
+            ++changed;
+        }
+    }
+    assert(!centre || changed > 0);
 }
 
 static enum key scripted_poll(void) {
@@ -69,7 +99,7 @@ static enum key scripted_poll(void) {
             assert(ink > 60);
         }
         break;
-    case 'P': shot("play"); break;
+    case 'P': shot("custom-spl"); break;
     case 'F': shot("failed"); break;
     case 'I': shot("install"); break;
     case 'L': shot("log"); break;
@@ -77,16 +107,12 @@ static enum key scripted_poll(void) {
     case 'B': shot("backup"); break;
     case 'R': shot("restore"); break;
     case 'W': shot("locked"); break;
-    case 'M': {
-        lv_color_t row[40][SIDE];
-        snapshot();
-        memcpy(row, &frame[150], sizeof row);
-        for (int i = 0; i < 10; ++i) { lv_tick_inc(100); lv_timer_handler(); }
-        shot("marquee");
-        assert(memcmp(row, &frame[150], sizeof row)); /* actual digest pixels move */
-        break;
-    }
-    case 0: longjmp(end, 1);
+    case 'M': check_motion(186); break;
+    case 'N': check_motion(218); break;
+    case 'T': check_motion(0); break;
+    case 0:
+        if (capture) shot(capture);
+        longjmp(end, 1);
     default: assert(0);
     }
     return NAV_NONE;
@@ -103,31 +129,78 @@ int __wrap_reboot(int cmd) {
 
 enum install_state install_state(void) { return state; }
 int spl_unsafe(void) { return unsafe; }
-int main_backup_sha(unsigned char sha[SHA_LEN]) { memset(sha, 0x11, SHA_LEN); return state == RUNNING; }
-const char *mount_card(void) { mounted = 1; return NULL; }
-const char *eject_card(void) { mounted = 0; return NULL; }
+int main_backup_sha(unsigned char sha[SHA_LEN]) {
+    memset(sha, 0x11, SHA_LEN);
+    return state == RUNNING && !missing_backup;
+}
+const char *mount_card(void) {
+    if (no_sd) return "Insert SD card";
+    mounted = 1;
+    return NULL;
+}
+const char *eject_card(void) {
+    if (busy_sd) return "Cannot unmount SD";
+    mounted = 0;
+    return NULL;
+}
 int card_mounted(void) { return mounted; }
-void status_line(char text[64]) { strcpy(text, "Battery 77%  ·  SD mounted"); }
-const char *list_files(struct listing *files, int restore) {
-    files->count = 1;
-    if (restore) snprintf(files->path[0], FILE_BYTES, "mainos-backups/%064d.squashfs", 1);
-    else strcpy(files->path[0], "DiscOS-2.73.squashfs");
+void status_line(char text[64]) {
+    snprintf(text, 64, "%s  ·  %s", no_sd ? "USB power" : no_gauge ? "Battery unknown" : "Battery 77%",
+             no_sd ? "No SD" : mounted ? "SD mounted" : "SD unmounted");
+}
+const char *list_files(struct listing *files, const char *folder, int restore) {
+    static const char *const root[] = {"Archives", "Empty", "Music", "Photos", "Updates",
+        "DiscOS-2.71.squashfs", "DiscOS-2.72.squashfs", "DiscOS-2.73.squashfs",
+        "MainOS-December.squashfs", "Stock.squashfs"};
+    *files = (struct listing){0};
+    if (empty || !strcmp(folder, "Empty")) return eject_card();
+    int count = many ? (*folder ? 1 : 10) : restore ? 2 : 1;
+    files->entries = calloc(count, sizeof *files->entries);
+    assert(files->entries);
+    files->count = count;
+    for (int i = 0; i < count; ++i) {
+        struct card_entry *item = files->entries + i;
+        if (many && !*folder) {
+            item->folder = i < 5;
+            if (restore && !item->folder) snprintf(item->name, sizeof item->name, "MainOS-%d.mtd", 20 + i);
+            else strcpy(item->name, root[i]);
+        } else if (!strcmp(folder, "Archives")) {
+            item->folder = 1;
+            strcpy(item->name, "2026");
+        } else if (*folder) {
+            assert(!strcmp(folder, "Archives/2026"));
+            strcpy(item->name, restore ? "MainOS.mtd" : "DiscOS-2.73-December.squashfs");
+        } else if (restore) {
+            unsigned char hash[SHA_LEN];
+            char hex[65];
+            for (unsigned j = 0; j < SHA_LEN; ++j) hash[j] = j * 7 + i;
+            sha_text(hash, hex);
+            snprintf(item->name, sizeof item->name, "%s.squashfs", hex);
+        } else strcpy(item->name, "DiscOS-2.73.squashfs");
+    }
     return eject_card();
 }
 const char *read_log(char *text, size_t capacity) {
-    snprintf(text, capacity, "Backup verified\nWrite interrupted\nNAND verification failed\n");
+    if (no_sd) return "No recovery log on SD";
+    snprintf(text, capacity, "%s", empty ? "" : many ?
+             "Image found\nReading MainOS\nBackup verified\nChecking image\nImage verified\n"
+             "Writing MainOS\nWrite interrupted\nNAND verification failed\n" :
+             "Backup verified\nWrite interrupted\nNAND verification failed\n");
     return eject_card();
 }
 
 const char *run_job(struct job *job) {
     assert(!unsafe);
     mounted = 0;
+    if (failure && job->op == fail_op) return failure;
     switch (job->op) {
     case AUTO: assert(state == READY); break;
     case RETRY: assert(state == RUNNING || state == CHECKING); break;
     case REVIEW: case SAVE:
-        if (job->op == REVIEW) ++reviewed;
-        else ++saved;
+        if (job->op == REVIEW) {
+            if (expected_path) assert(!strcmp(job->file, expected_path));
+            ++reviewed;
+        } else ++saved;
         for (unsigned i = 0; i < SHA_LEN; ++i) job->sha[i] = i * 7;
         return NULL;
     case APPLY:
@@ -139,7 +212,7 @@ const char *run_job(struct job *job) {
     case CHECK_SPL: job->installed = spl; return NULL;
     case CHANGE_SPL:
         assert(job->installed == spl && state == NO_REQUEST);
-        spl = spl == BOOT_PLAY ? BOOT_STOCK : BOOT_PLAY;
+        spl = spl == BOOT_CUSTOM ? BOOT_STOCK : BOOT_CUSTOM;
         ++writes;
         return NULL;
     }
@@ -156,17 +229,126 @@ static void drive(enum install_state initial, const char *commands) {
     if (!setjmp(end)) recovery_menu(NULL);
 }
 
-int main(void) {
+static void screen(const char *name, enum install_state initial, const char *keys) {
+    capture = name;
+    drive(initial, keys);
+    capture = NULL;
+}
+
+static void error_screen(const char *name, const char *keys, enum operation op, const char *error) {
+    fail_op = op;
+    failure = error;
+    screen(name, NO_REQUEST, keys);
+    failure = NULL;
+}
+
+/* Optional QEMU review pass. The RAM diagnostic runs only the assertions. */
+static void review_menus(void) {
+    unsafe = 0;
+    spl = BOOT_STOCK;
+    screen("advanced", NO_REQUEST, "uup");
+    screen("reboot", NO_REQUEST, "up");
+    screen("reboot-recovery", NO_REQUEST, "upd");
+    screen("images", NO_REQUEST, "p");
+    screen("install-action", NO_REQUEST, "ppd");
+    screen("backup-prompt", NO_REQUEST, "dp");
+    screen("backup-action", NO_REQUEST, "dpd");
+    screen("backups", NO_REQUEST, "ddp");
+    screen("backups-next", NO_REQUEST, "ddpd");
+    screen("restore-action", NO_REQUEST, "ddppd");
+    screen("log-entry", NO_REQUEST, "uuppp");
+    screen("mount", NO_REQUEST, "uupdp");
+    screen("eject", NO_REQUEST, "uupddp");
+    screen("unmounted", NO_REQUEST, "uupddpp");
+    no_gauge = 1;
+    screen("unknown-charge", NO_REQUEST, "uupddppT");
+    no_gauge = 0;
+    busy_sd = 1;
+    screen("busy", NO_REQUEST, "uupddp");
+    screen("keep-sd", RUNNING, "");
+    busy_sd = 0;
+    mounted = 0;
+    no_sd = 1;
+    screen("no-sd", NO_REQUEST, "");
+    screen("mount-error", NO_REQUEST, "uupdp");
+    screen("log-missing", NO_REQUEST, "uupp");
+    no_sd = 0;
+    many = 1;
+    screen("images-first", NO_REQUEST, "p");
+    screen("images-middle", NO_REQUEST, "pddddd");
+    screen("images-last", NO_REQUEST, "puu");
+    screen("images-wrap", NO_REQUEST, "puud");
+    screen("nested", NO_REQUEST, "ppp");
+    screen("folder-up", NO_REQUEST, "pppu");
+    screen("empty-folder", NO_REQUEST, "pdp");
+    screen("folder-return", NO_REQUEST, "pdpp");
+    screen("long-confirm", NO_REQUEST, "pppp");
+    screen("backup-folders", NO_REQUEST, "ddpddddd");
+    screen("nested-backup", NO_REQUEST, "ddppp");
+    screen("log-last", NO_REQUEST, "uupp");
+    screen("log-middle", NO_REQUEST, "uuppdp");
+    screen("log-first", NO_REQUEST, "uuppdpddp");
+    many = 0;
+    empty = 1;
+    screen("no-images", NO_REQUEST, "p");
+    screen("no-backups", NO_REQUEST, "ddp");
+    screen("log-empty", NO_REQUEST, "uupp");
+    empty = 0;
+    screen("stock-present", NO_REQUEST, "uupdddp");
+    screen("spl-action", NO_REQUEST, "dddpd");
+    screen("spl-installed", NO_REQUEST, "dddpdp");
+    screen("custom-present", NO_REQUEST, "dddp");
+    screen("stock-prompt", NO_REQUEST, "uupdddp");
+    screen("stock-action", NO_REQUEST, "uupdddpd");
+    error_screen("spl-failed", "uupdddpdp", CHANGE_SPL, "Need stock-spl.bin on SD");
+    screen("stock-restored", NO_REQUEST, "uupdddpdp");
+    spl = BOOT_UNKNOWN;
+    screen("unknown-spl", NO_REQUEST, "dddp");
+    error_screen("spl-check", "dddp", CHECK_SPL, "SPL ECC check failed");
+    error_screen("check-failed", "pp", REVIEW, "Selected file changed");
+    error_screen("install-stopped", "ppdp", APPLY, "Image changed on SD");
+    error_screen("backup-failed", "dpdp", SAVE, "Cannot mount SD card");
+    error_screen("reboot-failed", "upp", BOOT_MAIN, "Unsafe boot target");
+    screen("untouched", CHECKING, "");
+    screen("cancel-prompt", CHECKING, "up");
+    screen("cancel-action", CHECKING, "upd");
+    screen("interrupted", RUNNING, "");
+    screen("choose-image", RUNNING, "d");
+    screen("rollback", RUNNING, "ddp");
+    screen("rollback-action", RUNNING, "ddpd");
+    missing_backup = 1;
+    screen("no-rollback", RUNNING, "ddp");
+    unsafe = 1;
+    screen("unsafe", NO_REQUEST, "");
+}
+
+int main(int argc, char **argv) {
+    collect = argc == 2 && !strcmp(argv[1], "--review");
     assert(!platform_open() && !view_init() && !platform_open_controls());
     sequence = "X";
     if (!setjmp(end)) recovery_menu("Userdata not mounted");
-    drive(NO_REQUEST, "HppIMp");
+    drive(NO_REQUEST, "HTppITp");
     assert(reviewed == 1 && !writes && !rebooted); /* Cancel by default */
+    drive(NO_REQUEST, "ddpMdNdT"); /* Two overflowing names, then Back. */
+    many = 1;
+    expected_path = "Archives/2026/DiscOS-2.73-December.squashfs";
+    drive(NO_REQUEST, "puuddppp"); /* Last -> Back -> first -> nested image. */
+    assert(reviewed == 1 && !writes);
+    expected_path = "Archives/2026/MainOS.mtd";
+    drive(NO_REQUEST, "ddpppp");
+    assert(reviewed == 1 && !writes);
+    expected_path = "DiscOS-2.71.squashfs";
+    drive(NO_REQUEST, "pdppddddp"); /* Empty, .., refocus Empty, then first file. */
+    assert(reviewed == 1 && !writes);
+    expected_path = NULL;
+    drive(NO_REQUEST, "pppupupup"); /* Ascend twice; Back returns to the main menu. */
+    assert(!reviewed && !writes);
+    many = 0;
     drive(NO_REQUEST, "ppdp");
     assert(writes == 1 && rebooted && !restored);
     drive(NO_REQUEST, "dpdpB");
     assert(saved && !writes);
-    drive(NO_REQUEST, "ddppRdp");
+    drive(NO_REQUEST, "ddppRTdp");
     assert(restored && rebooted);
     drive(NO_REQUEST, "uuppL");
     assert(!writes && !rebooted);
@@ -174,9 +356,9 @@ int main(void) {
     drive(NO_REQUEST, "dddpp");
     assert(!writes && spl == BOOT_STOCK);
     drive(NO_REQUEST, "dddPpSdp");
-    assert(writes == 1 && spl == BOOT_PLAY && !rebooted);
+    assert(writes == 1 && spl == BOOT_CUSTOM && !rebooted);
     drive(NO_REQUEST, "dddpp");
-    assert(!writes && spl == BOOT_PLAY);
+    assert(!writes && spl == BOOT_CUSTOM);
     drive(NO_REQUEST, "uupdddpdp");
     assert(writes == 1 && spl == BOOT_STOCK);
     drive(READY, "");
@@ -201,7 +383,8 @@ int main(void) {
     unsafe = 1;
     drive(NO_REQUEST, "");
     assert(!writes && !rebooted);
+    if (collect) review_menus();
     platform_close();
-    puts("MIPS LVGL: menu, approvals, scrolling digest, rollback, unsafe states and reboot passed");
+    puts("MIPS LVGL: menu, approvals, focused marquee, static digest, rollback, unsafe states and reboot passed");
     return 0;
 }

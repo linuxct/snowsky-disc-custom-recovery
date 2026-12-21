@@ -42,10 +42,10 @@ def check_device(result, flag):
 
 def check_boot(rom):
     result, _, digest = run.read_mtd0(rom)
-    # The verified PLAY selector treats the exact factory backup record as
+    # The verified Custom SPL treats the exact factory backup record as
     # MainOS, never as a pending Recovery request. Do not normalize the flag.
     if result.flag == run.BACKUP and digest != run.factory.PATCHED_SHA:
-        raise RuntimeError('Factory backup record requires the verified PLAY selector')
+        raise RuntimeError('Factory backup record requires the verified Custom SPL')
     check_device(result, result.flag)
     rom.install_probe('boot-recovery')
     check_device(rom.step(run.LOAD), result.flag)  # load and read only; never jump to Linux

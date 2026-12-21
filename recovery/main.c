@@ -56,9 +56,11 @@ int choose(const struct page *page, int focus) {
         }
         if (page->confirm && milliseconds() - updated >= 45000) return 0;
         int tap = view_tapped();
+        if (page->files && tap == SWIPE_NEXT) key = NAV_NEXT;
+        if (page->files && tap == SWIPE_PREV) key = NAV_PREV;
         if (tap >= 0 && tap < page->count) {
             /* Tapping a destructive choice can focus it, never approve it.
-             * Require release and a separate PLAY press on that exact row. */
+             * Require release and a separate button press on that exact row. */
             if (!page->confirm || !tap) return tap;
             focus = tap;
             platform_release();
@@ -89,7 +91,7 @@ const char *perform(struct job *job, const char *title) {
     switch (job->op) {
     case AUTO: case APPLY: case RETRY: activity = "Checking and writing MainOS"; break;
     case SAVE: activity = "Saving MainOS to SD"; break;
-    case CHECK_SPL: case CHANGE_SPL: activity = "Verifying bootloader"; break;
+    case CHECK_SPL: case CHANGE_SPL: activity = "Verifying SPL"; break;
     case REVIEW: activity = "Reading SHA-256"; break;
     case BOOT_MAIN: case BOOT_RECOVERY: activity = "Checking boot selection"; break;
     }

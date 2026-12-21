@@ -278,7 +278,7 @@ class Spl(unittest.TestCase):
         self.rom.install_probe('boot-recovery')
         self.rom.step(run.LOAD)
         b.keys = itertools.chain([run.PLAY] * 8, itertools.repeat(run.PLAY | run.UP))
-        with self.assertRaisesRegex(RuntimeError, 'PLAY not held alone'):
+        with self.assertRaisesRegex(RuntimeError, 'button not held alone'):
             self.rom.step(run.BOOT, run.MAIN, b.id)
         b.keys = itertools.repeat(run.PLAY)
         with self.assertRaisesRegex(RuntimeError, 'no staged kernel'):
@@ -412,7 +412,7 @@ class Spl(unittest.TestCase):
         self.rom.install_probe('set-recovery')
         for pins in (0, run.UP, run.DOWN, run.PLAY | run.UP):
             b.keys = itertools.repeat(pins)
-            with self.assertRaisesRegex(RuntimeError, 'PLAY not held alone'):
+            with self.assertRaisesRegex(RuntimeError, 'button not held alone'):
                 self.rom.step(run.SET, run.MAIN, b.id)
         b.keys = itertools.repeat(run.PLAY)
         for field, value, why in [('table', bytes(len(TABLE)), 'partition table'),

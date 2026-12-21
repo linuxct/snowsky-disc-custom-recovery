@@ -56,7 +56,7 @@ jobs:
       - name: Fetch and verify Recovery from the FiiO 2.73 OTA
         run: make .build/stock-recovery.squashfs
 
-      - name: Build and test Recovery and PLAY patch
+      - name: Build and test Recovery and Custom SPL patch
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
@@ -73,7 +73,7 @@ jobs:
           compression-level: 0
           path: |
             .build/dist/recovery-rootfs.squashfs
-            .build/dist/factory-play.bin
+            .build/dist/custom-spl-patch.bin
             .build/dist/build-info.txt
             .build/dist/SHA256SUMS
 
@@ -97,6 +97,9 @@ jobs:
         run: |
           sha256sum -c SHA256SUMS
           grep -Fx "SOURCE_COMMIT=$GITHUB_SHA" build-info.txt
+          ota=$(sed -n 's/^FIRMWARE_TAG=//p' build-info.txt)
+          recovery=$(sed -n 's/^RECOVERY_VERSION=//p' build-info.txt)
+          [[ $ota =~ ^[0-9]+[.][0-9]+$ && $recovery =~ ^[0-9]+$ ]]
           tag=$GITHUB_REF_NAME
           if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then tag=$MANUAL_TAG; fi
           if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -108,12 +111,14 @@ jobs:
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<'NOTES'
-          **Recovery** — `recovery-rootfs.squashfs` is the raw Recovery filesystem, not a MainOS image or an OTA ZIP. It uses the original Recovery kernel. The optional PLAY patch is already built into its **Install Recovery menu** action.
+          **Recovery** — `recovery-rootfs.squashfs` is the raw Recovery filesystem, not a MainOS image or an OTA ZIP. It uses the original Recovery kernel.
 
-          **PLAY patch** — `factory-play.bin` is the exact 204-byte selector embedded in Recovery. It is not a complete SPL. **Do not flash it directly.** Recovery applies it internally to a verified stock SPL and updates the CRCs. No separate patch file is needed on the SD card.
+          **Custom SPL** — Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
+
+          `custom-spl-patch.bin` is the 204-byte patch already embedded in Recovery. **Do not flash it directly.** Recovery applies it to a verified stock SPL and updates the CRCs. You don't need a separate patch file on the SD card.
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "DISC Custom Recovery $tag" --notes-file notes.md \
-            recovery-rootfs.squashfs factory-play.bin build-info.txt SHA256SUMS
+            --title "DISC Custom Recovery $tag (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
+            recovery-rootfs.squashfs custom-spl-patch.bin build-info.txt SHA256SUMS

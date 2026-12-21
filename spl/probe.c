@@ -25,10 +25,10 @@
 #define BOOT 0x544f4f42u
 #define AUTO 0x4f545541u
 #define READ_BOOT 0x3044544du
-#define WRITE_PLAY 0x59414c50u
+#define WRITE_CUSTOM_SPL 0x59414c50u
 
 #if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) + defined(CHECK_SPL) + \
-    defined(INSTALL_PLAY) + defined(READ_RECOVERY) + defined(WRITE_RECOVERY) > 1
+    defined(INSTALL_CUSTOM_SPL) + defined(READ_RECOVERY) + defined(WRITE_RECOVERY) > 1
 #error "The boot probes and NAND writers must be separate images"
 #endif
 
@@ -258,7 +258,7 @@ static int auto_boot(const struct chip *chip) {
 #endif
 #endif
 
-#if defined(CHECK_SPL) || defined(INSTALL_PLAY)
+#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL)
 #include "boot-block.h"
 #endif
 
@@ -270,7 +270,7 @@ static int inspect(void) {
     nand_init();
     const struct chip *chip = identify();
     if (!chip) return CHIP;
-#if defined(CHECK_SPL) || defined(INSTALL_PLAY) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
     if (chip->id != 0xc892) return CHIP;
 #endif
     nand_set_cache_addr_bytes(chip->cache_addr);
@@ -296,8 +296,8 @@ static int inspect(void) {
 #ifdef CHECK_SPL
     if (M->command == READ_BOOT) return read_boot(BOOT_DATA, BOOT_BLOCKS);
 #endif
-#ifdef INSTALL_PLAY
-    if (M->command == WRITE_PLAY) return install_play(protection);
+#ifdef INSTALL_CUSTOM_SPL
+    if (M->command == WRITE_CUSTOM_SPL) return install_custom_spl(protection);
 #endif
 #ifdef BOOT_AUTO
     if (M->command == AUTO) return auto_boot(chip);
@@ -339,9 +339,9 @@ void probe(void) {
             M->error = OK;
         }
         break;
-#if defined(SET_RECOVERY) || defined(INSTALL_PLAY)
-#ifdef INSTALL_PLAY
-    case WRITE_PLAY:
+#if defined(SET_RECOVERY) || defined(INSTALL_CUSTOM_SPL)
+#ifdef INSTALL_CUSTOM_SPL
+    case WRITE_CUSTOM_SPL:
 #else
     case SET:
 #endif
