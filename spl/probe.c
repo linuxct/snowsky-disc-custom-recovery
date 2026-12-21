@@ -225,12 +225,17 @@ static int auto_boot(const struct chip *chip) {
     /* The two samples bracket the layout and flag reads. Latch the decision
      * before loading either image. A pending recovery overrides the keys. */
     const struct kernel *target = &recovery;
+#ifdef TRACE_UI
+    if (M->flag == RECOVERY) return PENDING;
+    if (M->id != 0xc892) return CHIP;
+#else
     if (M->flag != RECOVERY) {
         u32 first = M->held, bouncing = M->bouncing;
         sample();
         if ((bouncing | M->bouncing | (first ^ M->held)) & PLAY) return KEY_CHANGED;
         if (!(M->held & PLAY)) target = &main_os;
     }
+#endif
     int err = load_kernel(chip, target);
     if (err) return err;
 
@@ -242,8 +247,12 @@ static int auto_boot(const struct chip *chip) {
     sha256_init(&ctx);
     sha256_update(&ctx, (const u8 *)(KERNEL_ENTRY - 64), target->bytes);
     sha256_final(&ctx, digest);
-    if (!same(digest, target->sha256, sizeof digest))
-        return target == &main_os ? MAIN_HASH : RECOVERY_HASH;
+    if (!same(digest, target->sha256, sizeof digest)) {
+#ifndef TRACE_UI
+        if (target == &main_os) return MAIN_HASH;
+#endif
+        return RECOVERY_HASH;
+    }
     boot_kernel(target->args);
 }
 #endif

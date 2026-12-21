@@ -44,12 +44,21 @@ $(PLAY_IMAGES): spl/boot-block.h
 $(SPL_DIR)/check-spl.bin: SPL_VARIANT := -DCHECK_SPL
 $(SPL_DIR)/install-play.bin: SPL_VARIANT := -DINSTALL_PLAY
 $(SPL_DIR)/install-play.bin: spl/factory-play.S $(SPL_HASH)
+$(SPL_DIR)/trace-ui.bin: SPL_VARIANT = -DBOOT_AUTO -DTRACE_UI='"$(shell sha256sum $(SPL_DIR)/trace.tar | cut -d" " -f1)"'
+$(SPL_DIR)/trace-ui.bin: $(SPL_DIR)/trace.tar spl/panel.h spl/kernels.h $(SPL_HASH)
+$(SPL_DIR)/trace.tar: tests/trace_ui.c tests/trace_ui.sh recovery/recovery.mk
+	mkdir -p $(@D)
+	$(CC) $(ABI) -Os -Wall -Wextra -Werror -fPIC -shared -s $< -ldl -o $(@D)/trace_ui.so
+	tar -cf $@ --format=ustar -C $(abspath $(@D)) trace_ui.so -C $(abspath tests) trace_ui.sh
+	test "$$(stat -c %s $@)" -le 32768
+	truncate -s 32768 $@
+
 RECOVERY_USB := $(addprefix $(SPL_DIR)/,read-recovery.bin write-recovery.bin)
 $(RECOVERY_USB): spl/recovery-usb.h
 $(SPL_DIR)/read-recovery.bin: SPL_VARIANT := -DREAD_RECOVERY
 $(SPL_DIR)/write-recovery.bin: SPL_VARIANT := -DWRITE_RECOVERY
 $(SPL_DIR)/write-recovery.bin: $(SPL_HASH)
-$(SPL_IMAGES) $(PLAY_IMAGES) $(RECOVERY_USB): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+$(SPL_IMAGES) $(PLAY_IMAGES) $(RECOVERY_USB) $(SPL_DIR)/trace-ui.bin: spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
 	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-play.bin && '$(@F)' != write-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi

@@ -350,6 +350,9 @@ def run(rom, args):
     rom.load(BASE, checked_image(DDR, DDR_SHA))
     rom.control(4, ENTRY)
     time.sleep(2)  # diskOS board clock + LPDDR3 setup returns to the mask ROM
+    if args.trace_ui:
+        trace_ui(rom)
+        return
     if args.check_spl or args.install_play:
         install_play(rom, args.install_play)
         return
@@ -371,10 +374,25 @@ def run(rom, args):
         watch(rom, before.flag)
 
 
+def trace_ui(rom):
+    archive = (BUILD / 'trace.tar').read_bytes()
+    probe = built_image('trace-ui')
+    if len(archive) != 32768 or hashlib.sha256(archive).hexdigest().encode() not in probe:
+        raise ValueError('RAM trace and kernel command do not match')
+    rom._transfer(0xa4000000, archive)
+    rom.load(ENTRY, probe)
+    print('Booting the installed Recovery UI with userdata offline. No NAND writes. '
+          'Green: SD log saved and unmounted. Yellow: RAM load failed. Red: SD log failed.', flush=True)
+    rom.step(AUTO)
+    print('Waiting for visual confirmation on the player; a USB disconnect is not proof of boot.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--buttons-only', action='store_true', help='no DDR bootstrap or NAND access')
+    mode.add_argument('--trace-ui', action='store_true',
+                      help='diagnose installed custom Recovery with userdata offline; save a new SD log')
     mode.add_argument('--boot-factory', type=Path, metavar='STOCK_DUMP',
                       help='FiiO SPL in RAM, PLAY selects REC; remove SD, set keys before launch')
     mode.add_argument('--factory-baseline', type=Path, metavar='STOCK_DUMP',

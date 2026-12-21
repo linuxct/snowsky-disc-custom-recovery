@@ -29,7 +29,22 @@
     "cmd_fb draw_rect $f x=124 y=84 width=112 height=16 color=$c;" \
     "cmd_fb display $f;sleep 2;done;done\""
 
-#ifdef BOOT_AUTO
+#ifdef TRACE_UI
+/* Diagnostic kernel entry only. No init, OTA, UBI attach or SD execution.
+ * The RAM archive is authenticated before unpacking. A yellow panel means
+ * the archive could not be loaded, red means the trace could not be saved. */
+static const char recovery_args[] =
+    "console=ttyS3,115200n8 mem=128M@0x0 flashtype=nand "
+    "root=/dev/mtdblock_bbt_ro4 rootfstype=squashfs ro devtmpfs.mount=1 "
+    "panic=0 init=/bin/sh -- -c \""
+    "export PATH=/bin:/sbin:/usr/bin:/usr/sbin;exec </dev/null >/dev/null 2>&1;"
+    "mount -t proc proc /proc;mount -t sysfs sysfs /sys;mount -t tmpfs tmpfs /tmp;"
+    "cd /tmp;f=/dev/fb0;cmd_fb enable $f;echo 25 >/sys/class/backlight/backlight/brightness;"
+    "c=ffffbc30;dd if=/dev/mem of=t bs=1024 skip=65536 count=32;"
+    "if echo '" TRACE_UI "  t'|sha256sum -c - && tar -xf t;then "
+    "sh trace_ui.sh && c=ff188050 || c=ff9a1820;fi;"
+    "cmd_fb clear $f color=$c;cmd_fb display $f;while :;do sleep 60;done\"";
+#elif defined(BOOT_AUTO)
 static const char main_args[] = PANEL(2, 12, 318)
     GLYPH_M NEXT_GLYPH GLYPH_A NEXT_GLYPH GLYPH_I NEXT_GLYPH GLYPH_N HEARTBEAT;
 static const char recovery_args[] = PANEL(4, 16, 316)
