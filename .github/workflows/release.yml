@@ -37,7 +37,7 @@ jobs:
       - name: Install build and emulation dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libssl-dev linux-libc-dev squashfs-tools \
+          sudo apt-get install -y build-essential cmake libssl-dev linux-libc-dev squashfs-tools fakeroot openssl \
             python3-venv qemu-user-static bubblewrap apparmor-profiles
           # Let Bubblewrap create the isolated QEMU namespaces on Ubuntu 24.04.
           sudo apparmor_parser --replace /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
@@ -53,10 +53,7 @@ jobs:
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
 
-      - name: Fetch and verify Recovery from the FiiO 2.73 OTA
-        run: make .build/stock-recovery.squashfs
-
-      - name: Build and test Recovery and Custom SPL patch
+      - name: Verify the latest DISC OTA, build and test Recovery and the Custom SPL patch
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
@@ -111,11 +108,11 @@ jobs:
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<'NOTES'
-          **Recovery** — `recovery-rootfs.squashfs` is the raw Recovery filesystem, not a MainOS image or an OTA ZIP. It uses the original Recovery kernel.
+          **Recovery** — `recovery-rootfs.squashfs` is the raw Recovery filesystem, not a MainOS image or an OTA ZIP. It does not update the kernel. See `build-info.txt` for the matching Recovery kernel SHA-256.
 
           **Custom SPL** — Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
 
-          `custom-spl-patch.bin` is the 204-byte patch already embedded in Recovery. **Do not flash it directly.** Recovery applies it to a verified stock SPL and updates the CRCs. You don't need a separate patch file on the SD card.
+          `custom-spl-patch.bin` is the 204-byte patch already embedded in Recovery. **Do not flash it directly.** SPL compatibility is independent of the OTA version. Recovery checks the installed SPL before applying the patch and updating the CRCs. You don't need a separate patch file on the SD card.
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES

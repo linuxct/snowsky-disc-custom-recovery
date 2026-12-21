@@ -3,9 +3,14 @@
  * involved. The recovery image is taken only from the SD root and pinned
  * to the exact artifact produced alongside this executable. */
 #include "nand.c"
+#include "session.h"
+/* The imported engine's default stock ID belongs to the installer applet.
+ * Use only the exact size and hash of this package's verified OTA base. */
+#undef STOCK_SHA
+#undef STOCK_SIZE
+#include "package.h"
 #include "session.c"
 #include "slot.h"
-#include "package.h"
 
 int main(int argc, char **argv) {
     enum slot_action action;

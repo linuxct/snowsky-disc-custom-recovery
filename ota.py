@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Resolve one stable DISC release and validate its Recovery and boot inputs."""
+from hashlib import file_digest
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import zipfile
+
+from archive_ota import MAX_FILE_BYTES, decrypt_component, image_manifest
+from check_snowsky_ota import parse_ota_config
+from fiio_extract_rootfs import OTA_KEY, openssl_aes_decrypt, safe_extract_zip
+from spl import factory
+
+REPO = 'linuxct/snowsky-disc-firmware-archive'
+LATEST = f'https://api.github.com/repos/{REPO}/releases/latest'
+CURL = ['curl', '-fsSL', '--proto', '=https', '--max-time', '300']
+BUILD = Path('.build')
+STOCK = BUILD / 'stock-recovery.squashfs'
+METADATA = BUILD / 'recovery/ota.json'
+
+
+def digest(path):
+    with path.open('rb') as f:
+        return file_digest(f, 'sha256').hexdigest()
+
+
+def select_asset(release):
+    tag = release['tag_name']
+    if release['draft'] or release['prerelease'] or not re.fullmatch(r'[0-9]+\.[0-9]{2}', tag):
+        raise ValueError('Expected a stable DISC firmware release')
+    version = int(tag.replace('.', ''))
+    candidates = [a for a in release['assets']
+                  if re.fullmatch(r'SNOWSKY_DISC_update_[0-9]{8}_v[0-9]+\.zip', a['name'])]
+    if len(candidates) != 1 or not candidates[0]['name'].endswith(f'_v{version}.zip'):
+        raise ValueError(f'Expected exactly one encrypted OTA matching {tag}')
+    asset = candidates[0]
+    url = f"https://github.com/{REPO}/releases/download/{tag}/{asset['name']}"
+    if asset['browser_download_url'] != url or asset['state'] != 'uploaded':
+        raise ValueError('Unexpected OTA asset origin or state')
+    if not re.fullmatch('sha256:[0-9a-f]{64}', asset.get('digest') or ''):
+        raise ValueError('Missing GitHub SHA-256 for the encrypted OTA')
+    return tag, url, asset['digest'][7:]
+
+
+def verify_spl(path):
+    # The selector calls absolute addresses in one reviewed factory build.
+    # Only an exact full partition can establish both pre- and post-patch IDs.
+    stock = factory.read_stock(path)
+    factory.patch(stock, factory.SELECTOR.read_bytes())
+
+
+def component_images(folder, version):
+    manifest = openssl_aes_decrypt((folder / 'ota_update.in.enc').read_bytes(), OTA_KEY)
+    return {i['img_type']: i for i in image_manifest(manifest.decode(), version)}
+
+
+def extract(archive, work, tag):
+    with zipfile.ZipFile(archive) as z:
+        names = z.namelist()
+        if len(set(names)) != len(names) or any(i.file_size > MAX_FILE_BYTES for i in z.infolist()):
+            raise ValueError('Duplicate or oversized OTA member')
+    source = work / 'source'
+    source.mkdir()
+    safe_extract_zip(archive, source)
+    config = parse_ota_config((source / 'ota_config.in').read_text())
+    version = int(tag.replace('.', ''))
+    recovery = int(config['recovery_version'])
+    if config['current_version'] != str(version) or recovery <= 0:
+        raise ValueError('OTA configuration disagrees with release')
+    components = {'main_os': version, 'recovery': recovery}
+    expected = {source / k / f'ota_v{v}/ota_update.in.enc' for k, v in components.items()}
+    if set(source.rglob('ota_update.in.enc')) != expected:
+        raise ValueError('Missing, ambiguous or unsupported OTA components')
+
+    main_dir = source / 'main_os' / f'ota_v{version}'
+    rec_dir = source / 'recovery' / f'ota_v{recovery}'
+    main = component_images(main_dir, version)
+    rec = component_images(rec_dir, recovery)
+    if int(rec['rootfs']['img_size']) > 24 << 20:
+        raise ValueError('Stock Recovery exceeds safe size')
+
+    # The archive's pinned extractor verifies each decrypted chunk, the
+    # assembled size and digest, and the SquashFS superblock.
+    extra = [(component, kind, image) for component, images in (('main_os', main), ('recovery', rec))
+             for kind, image in images.items() if kind not in ('kernel', 'rootfs')]
+    if len(extra) > 1 or (extra and extra[0][1] not in ('uboot', 'u-boot', 'spl')):
+        raise ValueError('Ambiguous or unsupported OTA boot images')
+    rootfs = decrypt_component(rec_dir, work / 'recovery', recovery)
+    spl_source = 'verified-factory-profile'
+    if extra:
+        component, kind, image = extra[0]
+        if component == 'main_os':
+            decrypt_component(main_dir, work / component, version)
+        verify_spl(work / component / image['img_name'])
+        spl_source = f'ota/{component}/{kind}'
+    return rootfs, dict(recovery_version=recovery, stock_sha=rec['rootfs']['img_sha256'].lower(),
+                        kernel_sha=rec['kernel']['img_sha256'].lower(), spl_source=spl_source)
+
+
+def prepare(release):
+    tag, url, sha = select_asset(release)
+    print(f'Using DISC OTA {tag}: {url}', flush=True)
+    archive = BUILD / 'ota.zip'
+    with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
+        work = Path(tmp)
+        if not archive.exists() or digest(archive) != sha:
+            download = work / 'download.zip'
+            subprocess.run([*CURL, '--max-filesize', str(512 << 20), url, '-o', download], check=True)
+            if digest(download) != sha:
+                raise ValueError('Encrypted OTA SHA-256 mismatch')
+            download.replace(archive)
+        stock, info = extract(archive, work, tag)
+        info.update(tag=tag, url=url, ota_sha=sha)
+        if not STOCK.exists() or digest(STOCK) != info['stock_sha']:
+            stock.replace(STOCK)
+        data = json.dumps(info, sort_keys=True, indent=2) + '\n'
+        if not METADATA.exists() or METADATA.read_text() != data:
+            metadata = work / 'ota.json'
+            metadata.write_text(data)
+            metadata.replace(METADATA)
+        print(f"Recovery v{info['recovery_version']} SHA-256={info['stock_sha']} SPL={info['spl_source']}")
+
+
+if __name__ == '__main__':
+    prepare(json.loads(subprocess.check_output([*CURL, LATEST])))

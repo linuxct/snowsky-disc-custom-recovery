@@ -16,12 +16,16 @@ checkout() {
 }
 
 checkout .build/fiio-sdk GoldMinerFangFish/snowsky_disc_third_party_application 6289c1dde513f51773eb4c9e9f6382515e772755
+# Pin the archive's manifest parser and chunk verifier, not its firmware.
+checkout .build/firmware-archive linuxct/snowsky-disc-firmware-archive 74e5a396e4f9549690f649af49b3f7007b913ab1
 # Export only the non-graphical transaction engine. No working tree dependency.
 engine=c93ba7c1116e319a62e290a0f5a0bf74de455f50
 checkout .build/installer-source linuxct/snowsky-disc-custom-firmware-installer-applet "$engine"
 mkdir -p .build/engine
 git -C .build/installer-source archive "$engine" -- LICENSE session.{c,h} nand.{c,h} device.{c,h} \
     gpio.{c,h} squash.c image.h tests | tar xf - -C .build/engine
+# The standalone installer supplies its own per-build stock identity.
+sed -i 's/Not stock recovery 18/Stock Recovery mismatch/;s/stock_v18=/stock_match=/' .build/engine/session.c
 
 fonts=ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9
 mkdir -p .build/recovery/nunito

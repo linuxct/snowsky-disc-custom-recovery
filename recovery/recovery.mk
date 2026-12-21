@@ -1,13 +1,12 @@
-# Recovery v18 uses the Ingenic O32/FP64 NaN2008 ABI. Rebuild FiiO's LVGL
+# DISC Recovery uses the Ingenic O32/FP64 NaN2008 ABI. Rebuild FiiO's LVGL
 # and FreeType sources for that ABI rather than mixing prebuilt SDK objects.
 R := .build/recovery
 ENG := .build/engine
 SDK := .build/fiio-sdk/third_party
 DRIVERS := $(SDK)/lv_drivers
 STOCK ?= .build/stock-recovery.squashfs
-STOCK_SHA := 73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780
-OTA := https://github.com/linuxct/snowsky-disc-firmware-archive/releases/download/2.73/SNOWSKY_DISC_update_20261216_v273.zip
-OTA_SHA := cc75c060eb98621f8754c0413e037420b20b49df201f507476dab5ab293640c0
+OTA_INFO := $(R)/ota.json
+OTA_PYTHON := PYTHONPATH=.build/firmware-archive/scripts python3
 RECOVERY := recovery/recovery-rootfs.squashfs
 ABI := -EL -march=mips32r2 -mabi=32 -mhard-float -mfp64 -mnan=2008
 RFLAGS := -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Os -ffunction-sections -fdata-sections -Irecovery -I$(ENG) -I$(R)
@@ -31,15 +30,12 @@ $(R)/inputs: recovery/inputs.sh
 	bash $<
 	touch $@
 
-# Same encrypted FiiO OTA and pinned extractor as the installer. Never fetch
-# into a caller-supplied STOCK path or replace a local stock image.
-.build/stock-recovery.squashfs: | $(R)/inputs
-	set -e; tmp=$$(mktemp -d .build/ota.XXXXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
-	curl -fsSL "$(OTA)" -o "$$tmp/ota.zip"; \
-	echo "$(OTA_SHA)  $$tmp/ota.zip" | sha256sum -c -; \
-	python3 .build/installer-source/extract_recovery.py "$$tmp/ota.zip" -o "$$tmp/stock"; \
-	echo "$(STOCK_SHA)  $$tmp/stock" | sha256sum -c -; \
-	mv "$$tmp/stock" "$@"
+# Resolve once per build, including incremental releases. The verified ZIP
+# is cached; unchanged outputs keep their timestamps.
+.PHONY: refresh-ota
+$(OTA_INFO) .build/stock-recovery.squashfs &: refresh-ota ota.py $(SPL_DIR)/custom-spl-patch.bin | $(R)/inputs
+	$(OTA_PYTHON) ota.py
+	if [[ "$(STOCK)" != .build/stock-recovery.squashfs ]]; then cmp "$(STOCK)" .build/stock-recovery.squashfs; fi
 
 $(R)/custom-spl.h: $(SPL_DIR)/custom-spl-patch.bin spl/factory.py recovery/selector.py
 	mkdir -p $(@D)
@@ -56,10 +52,11 @@ $(R)/ft/libfreetype.a: $(R)/inputs recovery/recovery.mk
 		-DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=OFF $(addprefix -DCMAKE_DISABLE_FIND_PACKAGE_,PNG=TRUE ZLIB=TRUE HarfBuzz=TRUE BZip2=TRUE BrotliDec=TRUE)
 	+$(MAKE) -s -C $(R)/ft freetype
 
-$(R)/runtime/.ready: $(STOCK) recovery/recovery.mk
-	echo '$(STOCK_SHA)  $(STOCK)' | sha256sum -c -
+$(R)/runtime/.ready: $(STOCK) $(OTA_INFO) recovery/recovery.mk
+	rm -rf $(@D)/lib $(@D)/usr
 	mkdir -p $(@D)
-	unsquashfs -no-progress -f -d $(@D) $< lib usr/lib/libcrypto.so.1.1 >/dev/null
+	unsquashfs -no-progress -f -d $(@D) "$<" lib usr/lib/libcrypto.so.1.1 >/dev/null
+	test -e $(@D)/lib/ld-linux-mipsn8.so.1 && test -f $(@D)/usr/lib/libcrypto.so.1.1
 	touch $@
 
 $(R)/evdev.o: $(R)/inputs recovery/recovery.mk
@@ -75,11 +72,13 @@ $(LZO)/minilzo/minilzo.c:
 $(R)/recovery-ui: $(RSRC) $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o $(INSPECT)
 	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) $(LZOFLAGS) -s $(RSRC) $(INSPECT) $(ENGINE_SRC) $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
 
-$(RECOVERY): $(R)/recovery-ui recovery/S98FIIO_recovery recovery/package.sh
-	bash recovery/package.sh $(STOCK) $@
+$(RECOVERY): $(R)/recovery-ui recovery/S98FIIO_recovery recovery/package.sh $(STOCK) $(OTA_INFO)
+	fakeroot -- bash recovery/package.sh "$(STOCK)" $@
 
-$(R)/package.h: $(RECOVERY)
-	digest=$$(sha256sum $<) && printf '#define PACKAGE_SHA "%s"\n' "$${digest%% *}" > $@
+$(R)/package.h: $(RECOVERY) $(STOCK)
+	set -e; package=$$(sha256sum $<); stock=$$(sha256sum "$(STOCK)"); size=$$(stat -Lc %s "$(STOCK)"); \
+	printf '#define PACKAGE_SHA "%s"\n#define STOCK_SHA "%s"\n#define STOCK_SIZE %su\n' \
+		"$${package%% *}" "$${stock%% *}" "$$size" > $@
 
 $(R)/disc-install-recovery: recovery/offline.c recovery/slot.h $(R)/package.h $(R)/inputs recovery/recovery.mk
 	$(CC) $(ABI) $(RFLAGS) -s $< $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
@@ -156,8 +155,8 @@ recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-r
 # binaries belong in the download. The Recovery image embeds the same selector.
 .PHONY: release
 release: recovery-test spl-test recovery-usb-test
-	echo '$(STOCK_SHA)  $(STOCK)' | sha256sum -c -
+	$(OTA_PYTHON) -m unittest discover -s tests -p test_ota.py -v
 	readelf -h $(R)/recovery-ui | grep -F 'little endian'
 	readelf -h $(R)/recovery-ui | grep -F 'nan2008, o32, mips32r2'
 	readelf -l $(R)/recovery-ui | grep -F '/lib/ld-linux-mipsn8.so.1'
-	python3 release.py "$(OTA)" "$(OTA_SHA)" "$(STOCK_SHA)"
+	$(OTA_PYTHON) release.py "$(STOCK)"
