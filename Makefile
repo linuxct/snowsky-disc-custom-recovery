@@ -44,10 +44,15 @@ $(PLAY_IMAGES): spl/boot-block.h
 $(SPL_DIR)/check-spl.bin: SPL_VARIANT := -DCHECK_SPL
 $(SPL_DIR)/install-play.bin: SPL_VARIANT := -DINSTALL_PLAY
 $(SPL_DIR)/install-play.bin: spl/factory-play.S $(SPL_HASH)
-$(SPL_IMAGES) $(PLAY_IMAGES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+RECOVERY_USB := $(addprefix $(SPL_DIR)/,read-recovery.bin write-recovery.bin)
+$(RECOVERY_USB): spl/recovery-usb.h
+$(SPL_DIR)/read-recovery.bin: SPL_VARIANT := -DREAD_RECOVERY
+$(SPL_DIR)/write-recovery.bin: SPL_VARIANT := -DWRITE_RECOVERY
+$(SPL_DIR)/write-recovery.bin: $(SPL_HASH)
+$(SPL_IMAGES) $(PLAY_IMAGES) $(RECOVERY_USB): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
-	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-play.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
+	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-play.bin && '$(@F)' != write-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
 
@@ -73,5 +78,9 @@ play-test: $(PLAY_IMAGES) $(SPL_DIR)/factory-play.bin
 
 spl-test: $(SPL_IMAGES)
 	$(SPL_PYTHON) tests/test_spl.py
+
+.PHONY: recovery-usb-test
+recovery-usb-test: $(RECOVERY_USB) $(SPL_DIR)/check-spl.bin $(SPL_DIR)/boot-recovery.bin
+	$(SPL_PYTHON) tests/test_recovery_usb.py
 
 include recovery/recovery.mk

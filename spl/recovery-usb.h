@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* C892 service mode only. No raw target address, no relocation, no boot
+ * selection. Refuse even a single ambiguous marker in the Recovery slot. */
+#define ROOT_START (0x09200000u / BLOCK)
+#define ROOT_COUNT (0x01900000u / BLOCK)
+#define READ_BATCH 8u
+#define READBACK ((u32 *)0xa0400000u)
+#define INCOMING ((const u32 *)0xa0600000u)
+_Static_assert(ROOT_START + ROOT_COUNT == OTA_BLOCK, "Recovery boundary");
+_Static_assert(ROOT_COUNT % READ_BATCH == 0 && READ_BATCH * BLOCK <= 0x200000, "read staging");
+
+static int read_root(u32 block, u32 count) {
+    /* Recovery responses use the two pin words for a corrected-block
+     * bitmap and corrected-page count. Report failures with page + C0.
+     * C892 ECCS 01 means corrected data; never accept 10 or 11. */
+    M->pb = M->pe = 0;
+    for (u32 p = 0; p < count * PAGES; ++p) {
+        u32 status, marker;
+        if (nand_page_read(block * PAGES + p, &status) || (status & ST_OIP)) return IO;
+        M->bouncing = ((block - ROOT_START) * PAGES + p) * 256 + (status & 255);
+        if (status & 0x30) {
+            if ((status & 0x30) != 0x10) return RECOVERY_ECC;
+            M->pb |= 1u << (p / PAGES);
+            ++M->pe;
+        }
+        if (p % PAGES < 2) {
+            if (nand_read_cache(NAND_PAGE, &marker, 4)) return IO;
+            if ((marker & 255) != 255) return BAD_BLOCK;
+        }
+        if (nand_read_cache(0, READBACK + p * (NAND_PAGE / 4), NAND_PAGE)) return IO;
+    }
+    return OK;
+}
+
+#ifdef READ_RECOVERY
+#define RECOVERY_CMD 0x52454352u
+static int recovery_io(u32 protection) {
+    (void)protection;
+    u32 start = M->expected;
+    if (start > ROOT_COUNT - READ_BATCH || start % READ_BATCH || M->expected_id != M->id)
+        return BAD_REQUEST;
+    return read_root(ROOT_START + start, READ_BATCH);
+}
+#else
+#include "sha256.h"
+#define RECOVERY_CMD 0x52454357u
+/* Immediately after the ROM mailbox. Both hashes and the redundant index
+ * are checked before lifting protection, independently of USB readback. */
+struct approval { u32 index, inverse, flag; u8 before[32], after[32]; };
+#define APPROVAL ((const struct approval *)0xb2401040u)
+
+static int matches(const u32 *data, const u8 *expected) {
+    struct sha256 ctx;
+    u8 digest[32];
+    sha256_init(&ctx);
+    sha256_update(&ctx, data, BLOCK);
+    sha256_final(&ctx, digest);
+    return same(digest, expected, sizeof digest);
+}
+
+static int replace_block(u32 block, u32 protection) {
+    u32 value, status;
+    if (nand_set_feature(FEAT_PROTECT, protection & ~A0_PROTECT) ||
+        nand_get_feature(FEAT_PROTECT, &value) || value != (protection & ~A0_PROTECT) ||
+        nand_get_feature(FEAT_CONFIG, &value) || !(value & CFG_ECC_EN)) return UNLOCK;
+    M->erase_attempted = 1;
+    if (nand_erase(block, &status) || (status & (ST_OIP | ST_EFAIL))) return ERASE;
+    for (u32 page = 0; page < PAGES; ++page) {
+        const u32 *data = INCOMING + page * (NAND_PAGE / 4);
+        u32 n = 0;
+        while (n < NAND_PAGE / 4 && data[n] == 0xffffffffu) ++n;
+        if (n == NAND_PAGE / 4) continue;
+        if (nand_program(block * PAGES + page, 0, data, &status) ||
+            (status & (ST_OIP | ST_PFAIL))) return PROGRAM;
+    }
+    return OK;
+}
+
+static int recovery_io(u32 protection) {
+    u32 index = M->expected;
+    if (index >= ROOT_COUNT || index != APPROVAL->index || ~index != APPROVAL->inverse ||
+        M->expected_id != M->id) return BAD_REQUEST;
+    if (M->flag != MAIN && M->flag != BACKUP) return PENDING;
+    if (M->flag != APPROVAL->flag) return CHANGED;
+    if (!(protection & A0_PROTECT)) return UNPROTECTED;
+    u32 block = ROOT_START + index;
+    int err = read_root(block, 1);
+    if (err) return err;
+    if (!matches(READBACK, APPROVAL->before)) return RECOVERY_CHANGED;
+    if (!matches(INCOMING, APPROVAL->after) || (!M->pb && same(APPROVAL->before, APPROVAL->after, 32)))
+        return RECOVERY_DATA;
+    err = replace_block(block, protection);
+    u32 check;
+    if (nand_set_feature(FEAT_PROTECT, protection) || nand_get_feature(FEAT_PROTECT, &check) ||
+        check != protection) return RELOCK;
+    if (err) return err;
+    err = read_root(block, 1);
+    if (err) return err;
+    if (!matches(READBACK, APPROVAL->after)) return VERIFY;
+    if (!M->pb) return OK;
+    /* A corrected read is not a failed read. Require two independent,
+     * digest-matching page loads before advancing. Never retry an erase. */
+    u32 corrected = M->pe;
+    err = read_root(block, 1);
+    if (err) return err;
+    M->pe += corrected;
+    return matches(READBACK, APPROVAL->after) ? OK : VERIFY;
+}
+#endif

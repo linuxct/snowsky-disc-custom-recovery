@@ -27,7 +27,8 @@
 #define READ_BOOT 0x3044544du
 #define WRITE_PLAY 0x59414c50u
 
-#if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) + defined(CHECK_SPL) + defined(INSTALL_PLAY) > 1
+#if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) + defined(CHECK_SPL) + \
+    defined(INSTALL_PLAY) + defined(READ_RECOVERY) + defined(WRITE_RECOVERY) > 1
 #error "The boot probes and NAND writers must be separate images"
 #endif
 
@@ -36,7 +37,8 @@ static const char names[][12] = {"", "ota:kernel", "ota:kernel2", "ota:backup"};
 enum error { OK, BAD_REQUEST, IO, CHIP, CONFIG, ECC, BAD_BLOCK, LAYOUT,
              RECORD, CHANGED, BUTTON, UNLOCK, ERASE, PROGRAM, VERIFY, RELOCK,
              MARKER, SPACE, PENDING, NOT_LOADED, KEY_CHANGED, MAIN_HASH, RECOVERY_HASH,
-             MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE };
+             MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE,
+             RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA };
 
 struct mailbox {
     u32 magic, nonce, command, expected, expected_id;
@@ -251,11 +253,15 @@ static int auto_boot(const struct chip *chip) {
 #include "boot-block.h"
 #endif
 
+#if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+#include "recovery-usb.h"
+#endif
+
 static int inspect(void) {
     nand_init();
     const struct chip *chip = identify();
     if (!chip) return CHIP;
-#if defined(CHECK_SPL) || defined(INSTALL_PLAY)
+#if defined(CHECK_SPL) || defined(INSTALL_PLAY) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
     if (chip->id != 0xc892) return CHIP;
 #endif
     nand_set_cache_addr_bytes(chip->cache_addr);
@@ -275,6 +281,9 @@ static int inspect(void) {
     else if (exact_record(MAIN)) M->flag = MAIN;
     else if (exact_record(BACKUP)) M->flag = BACKUP;
     else return RECORD;
+#if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+    if (M->command == RECOVERY_CMD) return recovery_io(protection);
+#endif
 #ifdef CHECK_SPL
     if (M->command == READ_BOOT) return read_boot(BOOT_DATA, BOOT_BLOCKS);
 #endif
@@ -352,6 +361,9 @@ void probe(void) {
         }
         break;
     }
+#endif
+#if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+    case RECOVERY_CMD:
 #endif
 #ifdef CHECK_SPL
     case READ_BOOT:

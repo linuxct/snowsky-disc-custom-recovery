@@ -28,7 +28,8 @@ BOOT_DATA = 0xa0400000
 READ_BOOT, WRITE_PLAY = 0x3044544d, 0x59414c50
 REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
-STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_PLAY: 2}
+READ_ROOT, WRITE_ROOT = 0x52454352, 0x52454357
+STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_PLAY: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
@@ -49,7 +50,8 @@ ERRORS = ('OK', 'invalid request', 'NAND I/O', 'unsupported or unreadable NAND',
           'mtd3 recovery kernel SHA-256 mismatch (expected 2.73)',
           'insufficient good blocks in mtd1', 'mtd0 ECC not clean',
           'NAND protection already off; power cycle first', 'mtd0 is no longer stock',
-          'on-device PLAY candidate hash mismatch')
+          'on-device PLAY candidate hash mismatch', 'Recovery ECC not clean',
+          'Recovery changed since backup', 'Recovery transfer SHA-256 mismatch')
 
 
 class Result(NamedTuple):
@@ -126,7 +128,7 @@ class Rom:
         self.control(1, address)
         self.control(2, len(data))
         if self.dev.write(1, data, 5000) != len(data) or self.read(address, len(data)) != data:
-            raise RuntimeError(f'SRAM transfer mismatch at {address:#x}')
+            raise RuntimeError(f'USB transfer mismatch at {address:#x}')
 
     def install_probe(self, variant):
         self.load(ENTRY, built_image(variant))
@@ -166,6 +168,8 @@ class Rom:
         r = Result(*reply[5:])
         if r.error:
             why = ERRORS[r.error] if r.error < len(ERRORS) else f'error {r.error}'
+            if command in (READ_ROOT, WRITE_ROOT) and r.error == 28:
+                why += f' at page {r.bouncing >> 8} C0={r.bouncing & 255:#04x}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
         if command == WRITE_PLAY and r.erased != 1:
             raise RuntimeError('Missing mtd0 erase acknowledgement')
@@ -176,7 +180,9 @@ class Rom:
         choice = RECOVERY if r.held & PLAY else r.flag
         if r.selected != FLAGS[choice].encode().ljust(12, b'\0'):
             raise RuntimeError('PLAY/flag decision mismatch')
-        if r.erased and command not in (SET, WRITE_PLAY):
+        if command == WRITE_ROOT and r.erased != 1:
+            raise RuntimeError('Missing Recovery erase acknowledgement')
+        if r.erased and command not in (SET, WRITE_PLAY, WRITE_ROOT):
             raise RuntimeError('Unexpected erase indication')
         return r
 
