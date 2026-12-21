@@ -136,7 +136,8 @@ static const char *select_image(int restore) {
 
 static void custom_spl_status(const char *title) {
     const struct page p = {.title = title, .message = "Custom SPL installed",
-                           .warning = "Hold PLAY for Recovery", .footer = "Default: MainOS",
+                           .warning = "Hold PLAY during a fresh boot\nto boot into recovery",
+                           .footer = "Default: MainOS",
                            .row = {"Back"}, .count = 1};
     choose(&p, 0);
 }
@@ -156,7 +157,7 @@ static void bootloader(int restore) {
     }
     if (!restore) {
         const struct page about = {
-            .title = "Custom SPL", .message = "A bootloader patch",
+            .title = "Custom SPL", .message = "Go to recovery anytime",
             .detail = "Hold PLAY at power-on\nto open Recovery even if\nMainOS won't boot.",
             .row = {"Cancel", "Continue"}, .count = 2, .confirm = 1
         };

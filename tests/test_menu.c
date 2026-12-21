@@ -281,6 +281,7 @@ static void review_menus(void) {
     many = 1;
     screen("images-first", NO_REQUEST, "p");
     screen("images-middle", NO_REQUEST, "pddddd");
+    screen("images-tail", NO_REQUEST, "puuuu");
     screen("images-last", NO_REQUEST, "puu");
     screen("images-wrap", NO_REQUEST, "puud");
     screen("nested", NO_REQUEST, "ppp");

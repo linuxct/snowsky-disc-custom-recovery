@@ -264,6 +264,8 @@ static void show_list(const struct page *p, int focus) {
     int start = focus - VISIBLE / 2;
     if (start > p->count - visible) start = p->count - visible;
     if (start < 0) start = 0;
+    int more_above = start > 0;
+    int more_below = start + visible < p->count;
     if (p->files && !p->files->count)
         label(134, 280, BODY, MUTED, p->restore ? "No MainOS backups" : "No .squashfs images");
     for (int i = 0; i < visible; ++i) {
@@ -285,7 +287,8 @@ static void show_list(const struct page *p, int focus) {
             }
             lv_obj_add_event_cb(row, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)glyph);
         } else if (index) value = p->log[index - 1];
-        enum type face = selected ? SELECTED : distance >= 70 ? SMALL : BODY;
+        int compact = distance >= 70 && (y < 180 ? more_above : more_below);
+        enum type face = selected ? SELECTED : compact ? SMALL : BODY;
         lv_obj_t *text = text_box(y, width - (p->files ? 56 : 32), face,
                                   selected ? AMBER : WHITE, value, 1, selected);
         lv_obj_set_style_text_align(text, LV_TEXT_ALIGN_LEFT, 0);
@@ -323,7 +326,11 @@ void view_show(const struct page *p, int focus) {
                  message, multiline ? 3 : 1, 0);
     }
     if (p->detail) text_box(134, 290, BODY, WHITE, p->detail, 3, 0);
-    if (p->warning) label(p->digest ? 98 : 104, 286, BODY, AMBER, p->warning);
+    if (p->warning) {
+        int two_lines = strchr(p->warning, '\n') != NULL;
+        int y = two_lines ? 120 : p->digest ? 98 : 104;
+        text_box(y, 286, BODY, AMBER, p->warning, two_lines ? 2 : 1, 0);
+    }
     if (p->digest) {
         /* All 64 hex digits remain visible even while Cancel has focus. */
         label(125, 292, SMALL, MUTED, "SHA-256");
@@ -366,10 +373,10 @@ void view_show(const struct page *p, int focus) {
             lv_obj_set_style_bg_opa(divider, LV_OPA_70, 0);
         }
         lv_obj_t *key = box(312, 16, 16);
-        lv_obj_set_x(key, p->confirm ? -34 : 11);
+        lv_obj_set_x(key, p->confirm ? -34 : 15);
         lv_obj_add_event_cb(key, icon, LV_EVENT_DRAW_POST, (void *)(intptr_t)SELECT_KEY);
         lv_obj_set_x(label(312, 76, SMALL, AMBER, p->confirm ? "Confirm" : "Select"),
-                     p->confirm ? 11 : 49);
+                     p->confirm ? 11 : 53);
     }
     lv_refr_now(NULL);
 }
