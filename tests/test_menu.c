@@ -252,6 +252,7 @@ static void review_menus(void) {
     unsafe = 0;
     spl = BOOT_STOCK;
     screen("advanced", NO_REQUEST, "uup");
+    screen("advanced-restore", NO_REQUEST, "uupddd");
     screen("reboot", NO_REQUEST, "up");
     screen("reboot-recovery", NO_REQUEST, "upd");
     screen("images", NO_REQUEST, "p");
@@ -319,10 +320,12 @@ static void review_menus(void) {
     error_screen("backup-failed", "dpdp", SAVE, "Cannot mount SD card");
     error_screen("reboot-failed", "upp", BOOT_MAIN, "Unsafe boot target");
     screen("untouched", CHECKING, "");
+    screen("boot-mainos", CHECKING, "u");
     screen("cancel-prompt", CHECKING, "up");
     screen("cancel-action", CHECKING, "upd");
     screen("interrupted", RUNNING, "");
     screen("choose-image", RUNNING, "d");
+    screen("failed-restore", RUNNING, "dd");
     screen("rollback", RUNNING, "ddp");
     screen("rollback-action", RUNNING, "ddpd");
     missing_backup = 1;
