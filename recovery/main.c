@@ -11,6 +11,7 @@
 #include "device.h"
 #include "platform.h"
 #include "storage.h"
+#include "snapshot.h"
 
 static uint32_t milliseconds(void) {
     struct timespec ts;
@@ -89,7 +90,12 @@ static void *run(void *arg) {
 const char *perform(struct job *job, const char *title) {
     const char *activity = "Verifying storage";
     switch (job->op) {
-    case AUTO: case APPLY: case RETRY: activity = "Checking and writing MainOS"; break;
+    case AUTO: case RETRY: activity = "Checking and writing MainOS"; break;
+    case APPLY:
+        activity = job->target == BACKUP_MAIN ? "Checking and writing MainOS" :
+                   job->target == BACKUP_USERDATA ? "Writing userdata" :
+                   job->target == BACKUP_SPL ? "Writing SPL" : "Writing Recovery";
+        break;
     case SAVE: activity = "Saving and verifying on SD"; break;
     case CHECK_SPL: case CHANGE_SPL: activity = "Verifying SPL"; break;
     case REVIEW: activity = "Reading SHA-256"; break;
@@ -121,7 +127,8 @@ const char *perform(struct job *job, const char *title) {
 }
 
 const char *restart(const char *title, int recovery) {
-    if (spl_unsafe() || (!recovery && install_state() != NO_REQUEST)) return "Unsafe boot target";
+    if (spl_unsafe() || userdata_interrupted() || (recovery && recovery_incomplete()) ||
+        (!recovery && install_state() != NO_REQUEST)) return "Unsafe boot target";
     const char *err = eject_card();
     if (err) return err;
     view_busy(title, recovery ? "Booting Recovery" : "Booting MainOS");
@@ -132,7 +139,7 @@ const char *restart(const char *title, int recovery) {
 }
 
 int main(void) {
-    const char *err = device_lock(1);
+    const char *err = recovery_lock();
     if (platform_open() || view_init()) {
         fputs("Cannot initialize DISC recovery display\n", stderr);
     } else if (platform_open_controls()) {
@@ -143,7 +150,7 @@ int main(void) {
     } else {
         for (;;) {
             recovery_menu(err);
-            err = device_lock(1);
+            err = recovery_lock();
         }
     }
     platform_close();

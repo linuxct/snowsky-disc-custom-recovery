@@ -32,6 +32,7 @@ struct job {
     int restore;
     unsigned char sha[SHA_LEN];
     enum boot_image installed;
+    char rescue[BACKUP_PATH];
 };
 
 /* The menu owns strings and results until each call returns. */

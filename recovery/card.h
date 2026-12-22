@@ -56,4 +56,5 @@ static inline int candidate(const char *name, int restore) {
 /* The picker reads only the needed filesystem metadata. At approval and
  * apply, read that metadata through the pinned per-block hashes instead. */
 const char *inspect_main(int fd, uint64_t size, const struct image *pinned, int restore);
+const char *inspect_recovery(const struct image *img);
 #endif

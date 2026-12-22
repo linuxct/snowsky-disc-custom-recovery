@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Compile the pinned engine once. Use its request codec, backup publication
- * and first-erase barrier verbatim, not a second on-device protocol. */
+/* Use the pinned request codec and first-erase barrier verbatim. The
+ * request still pins a rollback by size and SHA, never by card filename. */
 #include "session.c"
 #include "actions.h"
 #include "card.h"
@@ -10,9 +10,29 @@
 
 static const char *open_selection(struct image *img, const struct request *req,
                                   const char *relative, int restore) {
+    char previous[BACKUP_PATH];
+    if (!relative) {
+        if (!restore || req->state != RUNNING || !req->backup_size) return "No previous MainOS";
+        char hex[65];
+        sha_text(req->backup_sha, hex);
+        if (backup_find(BACKUP_MAIN, ".squashfs", hex, previous))
+            snprintf(previous, sizeof previous, "mainos-backups/%s.squashfs", hex);
+        relative = previous;
+    }
     if (*relative == '/' || strlen(relative) >= PATH_MAX) return "Invalid card path";
     const char *slash = strrchr(relative, '/');
     const char *base = slash ? slash + 1 : relative;
+    if (restore && backup_timestamp(base) && !strcmp(base + 20, ".squashfs")) {
+        const char *err = backup_open(img, BACKUP_MAIN, relative);
+        if (err) return err;
+        if (img->size > MAIN_MAX && (req->backup_size != img->size ||
+            memcmp(req->backup_sha, img->sha, SHA_LEN))) err = "Invalid OS backup";
+        if (!err) err = inspect_main(img->fd, img->size, img, 1);
+        if (err) close(img->fd);
+        return err;
+    }
+    if (!strncasecmp(relative, "backup/", 7) ||
+        (backup_timestamp(base) && req->state == NO_REQUEST)) return "Choose the matching backup";
     /* A v1/v2 applet request can name a digest-shaped install image.
      * Keep its approved path and digest, not the manual picker's grouping. */
     if (strlen(base) > NAME_MAX || (!candidate(base, restore) &&
@@ -75,6 +95,33 @@ const char *os_review(const char *relative, int restore, unsigned char sha[SHA_L
     return err;
 }
 
+struct main_copy {
+    struct nand *target;
+    uint32_t size;
+};
+
+static const char *copy_main(int fd, void *ctx) {
+    struct main_copy *copy = ctx;
+    return nand_backup(copy->target, fd, copy->size);
+}
+
+static const char *save_main(struct nand *target, struct request *req, int automatic) {
+    const char *err = nand_main_size(target, &req->backup_size);
+    if (!err && !automatic && req->backup_size > MAIN_MAX) return "MainOS too large to restore";
+    if (!err) err = nand_backup_digest(target, req->backup_size, req->backup_sha);
+    if (err) return err;
+    if (automatic) {
+        char hex[65], previous[BACKUP_PATH];
+        sha_text(req->backup_sha, hex);
+        if (!backup_find(BACKUP_MAIN, ".squashfs", hex, previous)) {
+            fprintf(stderr, "Previous MainOS: verified %s\n", previous);
+            return NULL;
+        }
+    }
+    struct main_copy copy = {target, req->backup_size};
+    return backup_save(BACKUP_MAIN, ".squashfs", req->backup_size, req->backup_sha, copy_main, &copy, NULL);
+}
+
 const char *os_backup(unsigned char sha[SHA_LEN]) {
     struct request req = {0};
     enum install_state state = read_request(&req);
@@ -82,23 +129,18 @@ const char *os_backup(unsigned char sha[SHA_LEN]) {
     struct nand *target = NULL;
     const char *err = check_power();
     if (!err) err = nand_open(&target, PART_MAIN, stderr);
-    /* Standalone backups must fit a fresh v2 request when restored. */
-    uint32_t size;
-    if (!err) err = nand_main_size(target, &size);
-    if (!err && size > MAIN_MAX) err = "MainOS too large to restore";
-    if (!err) err = backup_main(target, &req);
+    if (!err) err = save_main(target, &req, 0);
     nand_close(target);
     if (!err) memcpy(sha, req.backup_sha, SHA_LEN);
     return err;
 }
 
-/* Archive-only sources have no corresponding write operation. Read them
- * twice: once for identity, once for the copy (or to check stability when
- * reusing a snapshot). Never buffer a partition in RAM. */
+/* Read twice to detect an unstable volume. Never buffer a partition in RAM. */
 struct snapshot {
     hash_ctx *hash;
     size_t size, limit;
     int fd;
+    enum backup_target target;
 };
 
 const char *snapshot_append(struct snapshot *out, const void *buf, size_t size) {
@@ -118,64 +160,31 @@ const char *snapshot_append(struct snapshot *out, const void *buf, size_t size) 
     return NULL;
 }
 
-static const char *archive_pass(enum backup_target target, struct snapshot *out,
-                                unsigned char sha[SHA_LEN]) {
+static const char *archive_pass(struct snapshot *out, unsigned char sha[SHA_LEN]) {
     out->hash = hash_begin();
     if (!out->hash) return "Cannot start backup hash";
     out->size = 0;
-    const char *err = target == BACKUP_RECOVERY ? read_recovery(out) : read_userdata(out);
+    const char *err = out->target == BACKUP_RECOVERY ? read_recovery(out) : read_userdata(out);
     if (hash_end(out->hash, err ? NULL : sha) && !err) return "Cannot hash backup";
     return !err && !out->size ? "Empty backup" : err;
 }
 
-static const char *verify_archive(const char *path, size_t size, const unsigned char sha[SHA_LEN]) {
-    struct image saved;
-    const char *err = image_open(&saved, path, size);
-    if (err) return err;
-    if (saved.size != size || memcmp(saved.sha, sha, SHA_LEN)) err = "Backup SHA-256 mismatch";
-    close(saved.fd);
-    return err;
+static const char *copy_archive(int fd, void *ctx) {
+    struct snapshot *out = ctx;
+    out->fd = fd;
+    unsigned char sha[SHA_LEN];
+    return archive_pass(out, sha);
 }
 
 const char *archive_backup(enum backup_target target, unsigned char sha[SHA_LEN]) {
     if (target != BACKUP_RECOVERY && target != BACKUP_USERDATA) return "Invalid backup target";
     if (install_state() != NO_REQUEST) return "OS installation pending";
     const char *err = check_power();
-    if (err) return err;
     int recovery = target == BACKUP_RECOVERY;
-    const char *dir = recovery ? CARD "/recovery-backups" : CARD "/userdata-backups";
-    struct stat st, root;
-    if ((mkdir(dir, 0700) && errno != EEXIST) || lstat(dir, &st) || !S_ISDIR(st.st_mode) ||
-        lstat(CARD, &root) || root.st_dev != st.st_dev) return "Invalid backup folder";
-
-    struct snapshot out = {.fd = -1, .limit = (recovery ? 25u : 83u) * 1024 * 1024};
-    err = archive_pass(target, &out, sha);
+    struct snapshot out = {.fd = -1, .target = target, .limit = (recovery ? 25u : 83u) << 20};
+    if (!err) err = archive_pass(&out, sha);
     if (err) return err;
-    size_t size = out.size;
-    char hex[65], path[sizeof CARD + 96], tmp[sizeof CARD + 48];
-    sha_text(sha, hex);
-    snprintf(path, sizeof path, "%s/%s.%s", dir, hex, recovery ? "squashfs" : "ubifs");
-    fprintf(stderr, "Backup %s: %zu bytes, %s\n", recovery ? "Recovery" : "Userdata", size, path);
-    if (lstat(path, &st)) {
-        if (errno != ENOENT) return "Cannot check backup";
-        snprintf(tmp, sizeof tmp, "%s/.saving-XXXXXX", dir);
-        out.fd = mkstemp(tmp);
-        if (out.fd < 0) return "Cannot create SD backup";
-    }
-    unsigned char second[SHA_LEN];
-    err = archive_pass(target, &out, second);
-    if (!err && (out.size != size || memcmp(sha, second, SHA_LEN))) err = "Source changed during backup";
-    if (out.fd >= 0) {
-        if (durable_close(out.fd) && !err) err = "Cannot sync SD backup";
-        if (!err) err = verify_archive(tmp, size, sha);
-        if (err || publish_backup(tmp, path)) {
-            if (!err && errno != EEXIST) err = "Cannot save SD backup";
-            unlink(tmp);
-        }
-    }
-    if (err) return err;
-    if (flush_dir(dir) || flush_dir(CARD)) return "Cannot sync SD card";
-    return verify_archive(path, size, sha);
+    return backup_save(target, recovery ? ".squashfs" : ".ubifs", out.size, sha, copy_archive, &out, NULL);
 }
 
 static const char *select_slot(struct nand *ota, int recovery) {
@@ -260,7 +269,7 @@ static const char *apply_selection(struct request *req, const char *relative, in
     }
     /* A replacement is volatile. Preserve the original retry identity and
      * never snapshot potentially partial NAND, even on legacy v1 retries. */
-    if (!err && req->state != RUNNING) err = backup_main(target, req);
+    if (!err && req->state != RUNNING) err = save_main(target, req, 1);
     /* PLAY can enter with the primary flag still set. Do this outside the
      * checkpoint: nand_flag and nand_flash share the NAND block buffers. */
     if (!err) err = select_slot(ota, 1);
@@ -299,7 +308,9 @@ const char *os_retry(void) {
         char path[PATH_MAX];
         if (read_source(&req, path)) return "Cannot verify image path";
         const char *base = strrchr(path, '/');
-        return apply_selection(&req, path, candidate(base ? base + 1 : path, 1), req.sha, req.size);
+        const char *name = base ? base + 1 : path;
+        int restore = candidate(name, 1) || backup_timestamp(name);
+        return apply_selection(&req, path, restore, req.sha, req.size);
     }
     /* Never prefer a loose RETRY.SQUASHFS over the authorized file. A
      * manual restore can also resume by its own content-addressed name. */
@@ -324,6 +335,13 @@ static const char *boot_slot(int recovery) {
     if (!err) err = select_slot(ota, recovery);
     nand_close(ota);
     return err;
+}
+
+/* Userdata will be unavailable after unmount. An interrupted update must
+ * return here, not to the vendor's automatic erase-on-mount-failure script. */
+const char *guard_userdata_boot(int resuming) {
+    if (!resuming && install_state() != NO_REQUEST) return "OS installation pending";
+    return boot_slot(1);
 }
 
 const char *os_boot_main(void) {

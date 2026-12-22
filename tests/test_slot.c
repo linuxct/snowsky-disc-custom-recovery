@@ -68,12 +68,24 @@ int main(void) {
     memset(output, 0x31, sizeof output);
     assert(!hash_block(output, sizeof output, sha));
     sha_text(sha, expected);
-    assert(!offline_recovery(INSTALL, package) && !check_stock(BACKUP));
+    assert(!offline_recovery(INSTALL, package) && access(BACKUP, F_OK) && errno == ENOENT);
+    char path[BACKUP_PATH], file[sizeof CARD + BACKUP_PATH], sidecar[sizeof file + 12];
+    assert(!backup_find(BACKUP_RECOVERY, ".mtd", expected, path));
+    snprintf(file, sizeof file, CARD "/%s", path);
+    snprintf(sidecar, sizeof sidecar, "%s.sha256.txt", file);
+    assert(!check_stock(file));
     assert(root.direct && !root.erases[0] && root.programs[1] && !ota.erases[0]);
     assert(!offline_recovery(INSTALL, package) && root.erases[1] == 1);
+    assert(!rename(sidecar, CARD "/held"));
+    assert(offline_recovery(RESTORE_STOCK, package) && root.erases[1] == 1);
+    assert(!rename(CARD "/held", sidecar));
+    /* A valid companion is not authority to replace the stock pin. */
+    expected[0] ^= 1;
+    assert(offline_recovery(RESTORE_STOCK, package) && root.erases[1] == 1);
+    expected[0] ^= 1;
     assert(!offline_recovery(RESTORE_STOCK, package) && !ota.erases[0]);
     assert(!memcmp(ota.data[0], "ota:backup ", 11) && !ota.programs[0]);
-    assert(!memcmp(root.data[1], output, B) && !check_stock(BACKUP));
+    assert(!memcmp(root.data[1], output, B) && !check_stock(file));
     const enum fault errors[] = {MOUNTED, DIRECT_UNAVAILABLE, BAD_ON_ERASE,
         FAILED_VERIFY, SHORT_PROGRAM, LOGICAL_DAMAGE, LOGICAL_ECC, MEDIA_DAMAGE};
     for (unsigned i = 0; i < sizeof errors / sizeof *errors; ++i) {
@@ -81,12 +93,16 @@ int main(void) {
         fault = errors[i];
         assert(offline_recovery(INSTALL_AND_BOOT, package));
         assert(!main_opens && !ota.erases[0] && !memcmp(ota.data[0], "ota:kernel ", 11));
-        assert(!check_stock(BACKUP));
+        assert(!check_stock(file));
     }
     main_default();
     assert(!offline_recovery(INSTALL_AND_BOOT, package));
     assert(!main_opens && ota.erases[0] == 1 && !memcmp(ota.data[0], "ota:kernel2", 11));
     assert(install_state() == NO_REQUEST);
+    assert(!rename(file, BACKUP) && !unlink(sidecar));
+    assert(!rmdir(CARD "/backup/Recovery") && !rmdir(CARD "/backup"));
+    main_default();
+    assert(!offline_recovery(RESTORE_STOCK, package) && !memcmp(root.data[0], output, B));
     assert(!unlink(CARD "/" RECOVERY_IMG) && !unlink(BACKUP) && !unlink(CARD "/disc-install.log"));
     assert(!unlink("lock") && !rmdir(CARD) && !rmdir(STATE_DIR) && !chdir("/") && !rmdir(dir));
     puts("Offline mtd4: slot lock, power, package, backup, restore, map, readback and activation passed");

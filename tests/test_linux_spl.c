@@ -21,6 +21,7 @@
 
 #define RAW_FD 100000
 #define GUARD "guard"
+#define LEGACY_CUSTOM "custom-spl.bin"
 #define PROBE "<6>[    0.6] ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n"
 static const char *probe = PROBE;
 static const char *strength = "7\n";
@@ -71,8 +72,7 @@ static int test_open(const char *path, int flags, ...) {
         return RAW_FD;
     }
     if (!strcmp(path, "/tmp/.disc-spl-unsafe")) path = GUARD;
-    assert(!strcmp(path, GUARD) || !strcmp(path, CARD) || !strcmp(path, CARD "/stock-spl.bin") ||
-           !strcmp(path, CARD "/custom-spl.bin"));
+    assert(!strcmp(path, GUARD));
     if (flags & O_CREAT) assert((flags & O_EXCL) && !(flags & O_TRUNC));
     return open(path, flags, 0600);
 }
@@ -140,6 +140,14 @@ static ssize_t test_write(int fd, const void *buf, size_t n, off_t pos) {
 
 static int test_close(int fd) { return fd == RAW_FD ? 0 : close(fd); }
 
+/* The separately linked SD publisher must fail closed on a sync error. */
+int syncfs(int fd) {
+    assert(fd >= 0);
+    if (fault != SYNC) return 0;
+    errno = EIO;
+    return -1;
+}
+
 enum install_state install_state(void) {
     ++state_checks;
     return fault == PENDING && state_checks > 1 ? RUNNING : request;
@@ -160,7 +168,6 @@ const char *check_power(void) {
 #define close test_close
 #define lstat(path, st) lstat(GUARD, st)
 #define unlink(path) unlink(GUARD)
-#define syncfs(fd) (fault == SYNC ? -1 : 0)
 #include "../recovery/boot.c"
 #undef klogctl
 #undef fopen
@@ -172,7 +179,6 @@ const char *check_power(void) {
 #undef close
 #undef lstat
 #undef unlink
-#undef syncfs
 
 static void reset(enum fault which) {
     memcpy(chip, original, sizeof chip);
@@ -223,50 +229,146 @@ static void gates(void) {
     assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
 }
 
+static void create(const char *path, const void *buf, size_t size) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, buf, size) == (ssize_t)size && !close(fd));
+}
+
+static void invalid_copies(void) {
+    enum boot_image live;
+    unsigned char sha[SHA_LEN];
+    char path[BACKUP_PATH];
+    struct image img;
+    assert(!symlink("absent", LEGACY_STOCK));
+    assert(spl_review_backup(sha, path) && !unlink(LEGACY_STOCK));
+    reset(NONE);
+    chip[sizeof chip - 1] ^= 1;
+    for (size_t size = sizeof chip - 1; size <= sizeof chip; ++size) {
+        create(LEGACY_STOCK, chip, size);
+        assert(!image_open(&img, LEGACY_STOCK, sizeof chip));
+        assert(spl_check_copy(&img, &live) && live == BOOT_UNKNOWN);
+        assert(spl_restore(&img) && !reads && !erases && !spl_unsafe());
+        assert(!close(img.fd) && spl_review_backup(sha, path));
+        assert(!unlink(LEGACY_STOCK));
+    }
+}
+
+static void remove_companion(const char *path) {
+    char side[BACKUP_PATH + sizeof ".sha256.txt"];
+    assert(!strncmp(path, "backup/SPL/", strlen("backup/SPL/")));
+    snprintf(side, sizeof side, "%s.sha256.txt", path);
+    assert(!unlink(side));
+}
+
+static void remove_stock(void) {
+    char path[BACKUP_PATH];
+    unsigned char sha[SHA_LEN];
+    assert(!spl_review_backup(sha, path));
+    remove_companion(path);
+    assert(!unlink(path));
+}
+
+static void check_preserved(const char *path) {
+    char bytes[8];
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0 && read(fd, bytes, sizeof bytes) == 4 && !memcmp(bytes, "keep", 4) && !close(fd));
+    assert(!unlink(path));
+}
+
 static void transactions(void) {
     reset(NONE);
     enum boot_image live;
     assert(!spl_review(&live) && live == BOOT_STOCK);
     assert(spl_apply(BOOT_CUSTOM) && !erases);
     unsigned char sha[SHA_LEN], verified[SHA_LEN];
-    assert(spl_review_backup(sha));
+    char stock[BACKUP_PATH], custom[BACKUP_PATH];
+    struct image img;
+    assert(spl_review_backup(sha, stock));
+    create(LEGACY_STOCK, "keep", 4);
+    create(LEGACY_CUSTOM, "keep", 4);
     assert(!spl_backup(&live, sha) && live == BOOT_STOCK && !erases);
-    assert(!spl_review_backup(verified) && !memcmp(sha, verified, SHA_LEN));
-    assert(!spl_backup(&live, sha) && !unlink(BOOT_BACKUP));
-    assert(!symlink("absent", BOOT_BACKUP));
-    assert(spl_apply(BOOT_STOCK) && !erases);
-    assert(!unlink(BOOT_BACKUP));
-    int fd = open(BOOT_BACKUP, O_WRONLY | O_CREAT | O_EXCL, 0600);
-    assert(fd >= 0 && write(fd, "keep", 4) == 4 && !close(fd));
-    assert(spl_backup(&live, sha) && spl_review_backup(sha) && !erases);
-    assert(spl_apply(BOOT_STOCK) && !erases);
-    char bytes[8];
-    fd = open(BOOT_BACKUP, O_RDONLY);
-    assert(fd >= 0 && read(fd, bytes, sizeof bytes) == 4 && !memcmp(bytes, "keep", 4) && !close(fd));
-    assert(!unlink(BOOT_BACKUP));
+    assert(!spl_review_backup(verified, stock) && !memcmp(sha, verified, SHA_LEN));
+    assert(!spl_backup(&live, sha));
+    remove_stock();
+    remove_stock();
+    assert(spl_review_backup(sha, stock));
     for (enum fault f = SYNC; f <= SOURCE_CHANGED; ++f) {
         reset(f);
         assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
-        assert(!unlink(BOOT_BACKUP));
+        remove_stock();
     }
     reset(NONE);
     probe = NULL; /* Restricted kernel log: rely on the live MTD profile. */
     assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
-    assert(!rename(BOOT_BACKUP, "saved"));
+    assert(!spl_review_backup(sha, stock) && !memcmp(sha, verified, SHA_LEN));
     probe = PROBE PROBE; /* Matching re-probe on resume is not a conflict. */
     assert(!spl_review(&live) && live == BOOT_CUSTOM);
-    assert(spl_apply(BOOT_STOCK) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(spl_apply(BOOT_STOCK) && erases == 1);
     assert(!spl_backup(&live, sha) && live == BOOT_CUSTOM && memcmp(sha, verified, SHA_LEN));
-    assert(spl_review_backup(sha));
-    /* Swapping in the genuine custom image under the approved filename
-     * is still not authorization to restore it. */
-    assert(!rename(CUSTOM_BACKUP, BOOT_BACKUP));
-    assert(spl_review_backup(sha) && spl_apply(BOOT_CUSTOM) && erases == 1);
-    assert(!unlink(BOOT_BACKUP));
-    assert(!rename("saved", BOOT_BACKUP));
+    assert(!backup_find(BACKUP_SPL, ".bin", CUSTOM_BOOT_SHA, custom));
+    assert(!backup_open(&img, BACKUP_SPL, custom));
+    assert(spl_check_copy(&img, &live) && live == BOOT_CUSTOM);
+    assert(spl_restore(&img) && erases == 1 && !close(img.fd));
+    check_preserved(LEGACY_STOCK);
+    check_preserved(LEGACY_CUSTOM);
+
+    /* A genuine custom image is not the stock rescue copy, even under
+     * the stock path or when the old root filename is the only option. */
+    char path[BACKUP_PATH];
+    assert(!rename(stock, "saved") && !rename(custom, stock));
+    assert(backup_open(&img, BACKUP_SPL, stock));
+    assert(spl_review_backup(sha, path) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(!rename(stock, LEGACY_STOCK));
+    assert(spl_review_backup(sha, path) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(!rename(LEGACY_STOCK, custom) && !rename("saved", stock));
+
+    /* Even an already open, approved file can change in place. Check
+     * both the selector and an unprogrammed block before any erase. */
+    assert(!backup_open(&img, BACKUP_SPL, stock));
+    assert(!spl_check_copy(&img, &live) && live == BOOT_CUSTOM);
+    int fd = open(stock, O_WRONLY);
+    assert(fd >= 0 && pwrite(fd, chip, BLOCK_SIZE_BYTES, 0) == BLOCK_SIZE_BYTES);
+    assert(spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(pwrite(fd, original, BLOCK_SIZE_BYTES, 0) == BLOCK_SIZE_BYTES);
+    size_t last = sizeof chip - 1;
+    unsigned char bad = original[last] ^ 1;
+    assert(pwrite(fd, &bad, 1, last) == 1);
+    assert(spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(pwrite(fd, original + last, 1, last) == 1 && !close(fd));
+    erases = 0;
+    assert(!spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(!memcmp(original, chip, sizeof chip));
+    assert(spl_check_copy(&img, &live) && live == BOOT_STOCK);
+    assert(spl_restore(&img) && erases == 1 && !close(img.fd));
+    remove_stock();
+
+    /* Restoring custom, like the installer, needs a durable stock rescue. */
+    assert(!backup_open(&img, BACKUP_SPL, custom));
+    reset(SYNC);
+    assert(!spl_check_copy(&img, &live) && live == BOOT_STOCK);
+    assert(spl_restore(&img) && !erases && !spl_unsafe());
+    remove_stock();
+    reset(NONE);
+    assert(!spl_restore(&img) && erases == 1 && !spl_unsafe() && !close(img.fd));
+    assert(!spl_review_backup(sha, stock) && !memcmp(sha, verified, SHA_LEN));
     erases = 0;
     assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
     assert(!memcmp(original, chip, sizeof chip));
+
+    /* Legacy files stay selectable but are not new backup destinations. */
+    assert(!rename(stock, LEGACY_STOCK) && !rename(custom, LEGACY_CUSTOM));
+    remove_companion(stock);
+    remove_companion(custom);
+    assert(!spl_review_backup(sha, stock) && !strcmp(stock, LEGACY_STOCK));
+    assert(!backup_open(&img, BACKUP_SPL, LEGACY_CUSTOM));
+    reset(NONE);
+    assert(!spl_check_copy(&img, &live) && live == BOOT_STOCK);
+    assert(!spl_restore(&img) && erases == 1 && !close(img.fd));
+    remove_stock();
+    erases = 0;
+    assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
+    assert(!memcmp(original, chip, sizeof chip));
+    assert(!unlink(LEGACY_CUSTOM) && !unlink(LEGACY_STOCK));
     for (enum fault f = ERASE; f <= VERIFY_ECC; ++f) {
         reset(f);
         assert(spl_apply(BOOT_STOCK) && erases == 1 && spl_unsafe());
@@ -274,8 +376,9 @@ static void transactions(void) {
         if (f == ERASE) assert(!programs);
         assert(spl_apply(BOOT_STOCK) && erases == 1 && spl_unsafe());
         assert(!unlink(GUARD)); /* Simulate a fresh boot for the next case. */
+        remove_stock();
     }
-    assert(!unlink(BOOT_BACKUP));
+    assert(!rmdir("backup/SPL") && !rmdir("backup"));
 }
 
 int main(int argc, char **argv) {
@@ -289,6 +392,7 @@ int main(int argc, char **argv) {
     char dir[] = "/tmp/disc-spl.XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     gates();
+    invalid_copies();
     if (argc == 2) transactions();
     assert(!chdir("/") && !rmdir(dir));
     puts(argc == 2 ? "Linux SPL guards and transactions passed" : "Linux SPL guards passed (no capture)");

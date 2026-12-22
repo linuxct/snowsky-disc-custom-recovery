@@ -8,12 +8,36 @@
 #include <sys/stat.h>
 #include "storage.h"
 #include "card.h"
+#include "snapshot.h"
+#include "stock-id.h"
 
 #define LOG_FILE CARD "/disc-recovery.log"
 static int mounted;
 static int console = -1;
 
 int card_mounted(void) { return mounted; }
+
+/* The ordinary lock requires a mounted UBIFS. Only a specifically marked,
+ * interrupted volume may enter the restore-only loop without that mount. */
+const char *recovery_lock(void) {
+    if (!userdata_interrupted()) return device_lock(1);
+    if (!correct_root(1)) return "Wrong running slot";
+    int fd = open("/tmp/disc-install.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return "Cannot lock installer";
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGQUIT);
+    sigaddset(&block, SIGHUP);
+    sigaddset(&block, SIGTERM);
+    if (flock(fd, LOCK_EX | LOCK_NB) || sigprocmask(SIG_BLOCK, &block, &original)) {
+        close(fd);
+        return "Cannot lock restore";
+    }
+    lock_fd = fd;
+    recovery_locked = 1;
+    return NULL;
+}
 
 static const char *card_device(void) {
     const char *const devices[] = {"/dev/mmcblk0p1", "/dev/sda1"};
@@ -106,12 +130,58 @@ static const char *mount_log(void) {
         close(log);
     }
     clearerr(stderr);
-    fprintf(stderr, "\nDISC recovery: state=%d\n", install_state());
+    if (userdata_interrupted()) fputs("\nDISC recovery: userdata offline\n", stderr);
+    else fprintf(stderr, "\nDISC recovery: state=%d\n", install_state());
     return NULL;
+}
+
+static const char *restore_partition(struct job *job) {
+    struct image img;
+    const char *err;
+    if (job->target == BACKUP_RECOVERY && !strcmp(job->file, "recovery-backup.mtd")) {
+        err = image_open_backup(&img, BACKUP, RECOVERY_STOCK_BYTES);
+        if (err) return err;
+        char hex[65];
+        sha_text(img.sha, hex);
+        if (strcmp(hex, RECOVERY_STOCK_SHA)) err = "Invalid stock Recovery";
+    } else {
+        err = backup_open(&img, job->target, job->file);
+        if (err) return err;
+    }
+    int apply = job->op == APPLY;
+    if (!err && apply && memcmp(job->sha, img.sha, SHA_LEN)) err = "Backup changed on SD";
+    if (!err && !userdata_interrupted() && install_state() != NO_REQUEST) err = "OS installation pending";
+    if (!err && apply) err = check_power();
+    if (!err) {
+        switch (job->target) {
+        case BACKUP_SPL: {
+            enum boot_image live;
+            err = spl_check_copy(&img, &live);
+            if (!err && ((!strcmp(job->file, "stock-spl.bin") && live != BOOT_CUSTOM) ||
+                         (!strcmp(job->file, "custom-spl.bin") && live != BOOT_STOCK)))
+                err = "Wrong SPL backup";
+            if (!err && apply && live != job->installed) err = "SPL changed since approval";
+            if (!err && apply) err = spl_restore(&img);
+            if (!err) job->installed = live;
+            break;
+        }
+        case BACKUP_RECOVERY: err = apply ? recovery_restore(&img) : recovery_check(&img); break;
+        case BACKUP_USERDATA: err = apply ? userdata_restore(&img) : userdata_check(&img); break;
+        default: err = "Invalid restore target"; break;
+        }
+    }
+    if (!err && !apply) memcpy(job->sha, img.sha, SHA_LEN);
+    close(img.fd);
+    return err;
 }
 
 const char *run_job(struct job *job) {
     if (spl_unsafe()) return "SPL not verified";
+    int restoring = job->restore && (job->op == REVIEW || job->op == APPLY);
+    if (userdata_interrupted() && !(restoring && job->target == BACKUP_USERDATA))
+        return "Finish userdata restore";
+    if (recovery_incomplete() && job->op != BOOT_MAIN && !(restoring && job->target == BACKUP_RECOVERY))
+        return "Finish Recovery restore";
     const char *err = eject_card();
     if (err) return err;
     if (job->op == BOOT_MAIN) return os_boot_main();
@@ -120,10 +190,11 @@ const char *run_job(struct job *job) {
         (void)mount_log(); /* A read-only check can still run without an SD card. */
         err = spl_review(&job->installed);
         if (!err && job->restore && job->installed == BOOT_CUSTOM)
-            err = spl_review_backup(job->sha);
+            err = spl_review_backup(job->sha, job->rescue);
     } else if (job->op == AUTO) err = os_auto(mount_log);
     else if (!(err = mount_log())) {
-        switch (job->op) {
+        if (restoring && job->target != BACKUP_MAIN) err = restore_partition(job);
+        else switch (job->op) {
         case RETRY: err = os_retry(); break;
         case SAVE:
             if (job->target == BACKUP_MAIN) err = os_backup(job->sha);
@@ -145,6 +216,9 @@ const char *run_job(struct job *job) {
         clearerr(stderr);
     }
     const char *unmount = eject_card();
+    /* After replacing SDCR, stay on the MainOS-only exit screen even
+     * when the SD is busy. restart() must still eject it before reboot. */
+    if (!err && job->op == APPLY && job->target == BACKUP_RECOVERY) return NULL;
     return err ? err : unmount;
 }
 
@@ -155,9 +229,12 @@ static int compare_entries(const void *a, const void *b) {
     return order ? order : strcmp(x->name, y->name);
 }
 
-static const char *scan(struct listing *files, const char *folder, int restore) {
+static const char *scan(struct listing *files, const char *folder, int filter) {
     int fd = card_folder(folder, strlen(folder));
-    if (fd < 0) return "Cannot open SD folder";
+    if (fd < 0) {
+        files->missing = errno == ENOENT;
+        return "Cannot open SD folder";
+    }
     struct stat root;
     DIR *d = fstat(fd, &root) ? NULL : fdopendir(fd);
     if (!d) {
@@ -179,12 +256,17 @@ static const char *scan(struct listing *files, const char *folder, int restore) 
         if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) || st.st_dev != root.st_dev) continue;
         int directory = S_ISDIR(st.st_mode);
         if (!directory) {
-            if (!S_ISREG(st.st_mode) || !candidate(name, restore) || st.st_size > (off_t)MAIN_MAX) continue;
-            int image = openat(fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY);
-            if (image < 0) continue;
-            const char *invalid = inspect_main(image, st.st_size, NULL, restore);
-            close(image);
-            if (invalid) continue;
+            if (!S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > (off_t)MAIN_MAX) continue;
+            if (filter) {
+                if (!backup_candidate(filter - 1, folder, name)) continue;
+            } else if (!candidate(name, 0) || backup_timestamp(name) || !strncasecmp(folder, "backup/", 7)) continue;
+            if (filter <= BACKUP_MAIN + 1) {
+                int image = openat(fd, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY);
+                if (image < 0) continue;
+                const char *invalid = inspect_main(image, st.st_size, NULL, filter);
+                close(image);
+                if (invalid) continue;
+            }
         }
         if (strlen(name) > NAME_MAX) { err = "SD name too long"; break; }
         if (files->count == capacity) {
@@ -204,14 +286,15 @@ static const char *scan(struct listing *files, const char *folder, int restore) 
     return err;
 }
 
-const char *list_files(struct listing *files, const char *folder, int restore) {
+const char *list_files(struct listing *files, const char *folder, int filter) {
     *files = (struct listing){0};
     const char *err = mount_card();
-    if (!err) err = scan(files, folder, restore);
+    if (!err) err = scan(files, folder, filter);
     const char *unmount = eject_card();
     if (err || unmount) {
         free(files->entries);
-        return err ? err : unmount;
+        if (unmount) files->missing = 0;
+        return unmount ? unmount : err;
     }
     if (files->count > 1) qsort(files->entries, files->count, sizeof *files->entries, compare_entries);
     return NULL;
@@ -220,7 +303,7 @@ const char *list_files(struct listing *files, const char *folder, int restore) {
 /* Preserve the raw technician log on disk. Expand names only in the viewer,
  * working backwards so the most recent (and usually decisive) lines fit. */
 static void display_log(char *dst, size_t capacity, const char *raw, size_t length) {
-    static const char *const names[] = {"SPL", NULL, "MainOS", NULL, "Recovery", "Boot flag"};
+    static const char *const names[] = {"SPL", NULL, "MainOS", NULL, "Recovery", "Boot flag", NULL, "Userdata"};
     size_t pos = capacity - 1;
     dst[pos] = 0;
     while (length && pos) {

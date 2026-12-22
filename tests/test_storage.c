@@ -103,6 +103,30 @@ int main(void) {
     assert(!list_files(&files, "", 0) && !mounted && files.count == 302);
     assert(!strcmp(files.entries[300].name, "image-299.squashfs"));
     free(files.entries);
+    mounted = 1;
+    assert(list_files(&files, "backup/SPL", BACKUP_SPL + 1) && files.missing && !mounted);
+    assert(!mkdir(CARD "/backup", 0700));
+    const char *const extensions[] = {".squashfs", ".squashfs", ".bin", ".ubifs"};
+    for (int i = 0; i < BACKUP_COUNT; ++i) {
+        char folder[64], file[128], sidecar[160];
+        snprintf(folder, sizeof folder, CARD "/%s", backup_folder[i]);
+        assert(!mkdir(folder, 0700));
+        snprintf(file, sizeof file, "%s/2026-12-22T09-54-00Z%s", folder, extensions[i]);
+        put(file, i == BACKUP_MAIN ? main_image : recovery_image);
+        snprintf(sidecar, sizeof sidecar, "%s.sha256.txt", file);
+        put(sidecar, main_image);
+        for (int filter = 0; filter <= BACKUP_COUNT; ++filter) {
+            mounted = 1;
+            assert(!list_files(&files, backup_folder[i], filter) && !mounted);
+            assert(files.count == (filter == i + 1));
+            if (files.count) assert(!strcmp(files.entries[0].name, strrchr(file, '/') + 1));
+            free(files.entries);
+        }
+    }
+    mounted = 1;
+    assert(!list_files(&files, "backup", BACKUP_USERDATA + 1) && files.count == BACKUP_COUNT);
+    for (int i = 0; i < BACKUP_COUNT; ++i) assert(files.entries[i].folder);
+    free(files.entries);
     assert(!chdir("/") && !nftw(dir, remove_file, 8, FTW_PHYS | FTW_DEPTH));
     puts("SD: replacement, safe eject, filtering, listing bounds and log tail passed");
     return 0;

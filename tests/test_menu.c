@@ -22,6 +22,7 @@ static enum install_state state;
 static enum boot_image spl;
 static enum backup_target saved_target;
 static int unsafe, mounted, injected, saved, writes, reviewed, restored, rebooted;
+static int interrupted_data, interrupted_recovery, missing_folders;
 static const char *sequence, *capture;
 static int collect, missing_backup, no_sd, busy_sd, no_gauge, empty, many;
 static enum operation fail_op;
@@ -151,6 +152,8 @@ int __wrap_reboot(int cmd) {
 
 enum install_state install_state(void) { return state; }
 int spl_unsafe(void) { return unsafe; }
+int userdata_interrupted(void) { return interrupted_data; }
+int recovery_incomplete(void) { return interrupted_recovery; }
 int main_backup_sha(unsigned char sha[SHA_LEN]) {
     memset(sha, 0x11, SHA_LEN);
     return state == RUNNING && !missing_backup;
@@ -175,6 +178,28 @@ const char *list_files(struct listing *files, const char *folder, int restore) {
         "DiscOS-2.71.squashfs", "DiscOS-2.72.squashfs", "DiscOS-2.73.squashfs",
         "MainOS-December.squashfs", "Stock.squashfs"};
     *files = (struct listing){0};
+    if (restore && *folder && (!strncmp(folder, "backup/", 7) || !strcmp(folder, "backup"))) {
+        int parent = !strcmp(folder, "backup");
+        const char *start = backup_folder[restore - 1];
+        assert(parent || !strcmp(folder, start));
+        if (missing_folders > parent) {
+            files->missing = 1;
+            return "Cannot open SD folder";
+        }
+        if (empty) return eject_card();
+        files->count = parent ? 1 : 2;
+        files->entries = calloc(files->count, sizeof *files->entries);
+        assert(files->entries);
+        if (parent) {
+            files->entries[0].folder = 1;
+            strcpy(files->entries[0].name, strrchr(start, '/') + 1);
+        } else {
+            const char *ext[] = {"squashfs", "squashfs", "bin", "ubifs"};
+            for (int i = 0; i < files->count; ++i)
+                snprintf(files->entries[i].name, NAME_MAX, "2026-12-22T09-54-%02dZ.%s", i, ext[restore - 1]);
+        }
+        return eject_card();
+    }
     if (empty || !strcmp(folder, "Empty")) return eject_card();
     int count = many ? (*folder ? 1 : 10) : restore ? 2 : 1;
     files->entries = calloc(count, sizeof *files->entries);
@@ -220,7 +245,8 @@ const char *run_job(struct job *job) {
     case RETRY: assert(state == RUNNING || state == CHECKING); break;
     case REVIEW: case SAVE:
         if (job->op == REVIEW) {
-            if (expected_path) assert(!strcmp(job->file, expected_path));
+            if (expected_path) assert(job->file && !strcmp(job->file, expected_path));
+            job->installed = spl;
             ++reviewed;
         } else {
             assert(state == NO_REQUEST && job->target < BACKUP_COUNT);
@@ -231,14 +257,21 @@ const char *run_job(struct job *job) {
         for (unsigned i = 0; i < SHA_LEN; ++i) job->sha[i] = i * 7;
         return NULL;
     case APPLY:
-        assert(reviewed && job->sha[31] == 217 && job->file);
+        assert(reviewed && job->sha[31] == 217 && (job->file || state == RUNNING));
         restored += job->restore;
+        saved_target = job->target;
+        if (job->target == BACKUP_SPL) spl = spl == BOOT_CUSTOM ? BOOT_STOCK : BOOT_CUSTOM;
+        if (job->target == BACKUP_USERDATA) interrupted_data = 0;
+        if (job->target == BACKUP_RECOVERY) interrupted_recovery = 0;
         break;
     case BOOT_MAIN: assert(state == CHECKING || state == NO_REQUEST); state = NO_REQUEST; return NULL;
     case BOOT_RECOVERY: assert(state == NO_REQUEST); return NULL;
     case CHECK_SPL:
         job->installed = spl;
-        if (job->restore) memset(job->sha, 0x8c, SHA_LEN);
+        if (job->restore) {
+            memset(job->sha, 0x8c, SHA_LEN);
+            strcpy(job->rescue, "backup/SPL/2026-12-22T09-54-00Z.bin");
+        }
         return NULL;
     case CHANGE_SPL:
         assert(job->installed == spl && state == NO_REQUEST);
@@ -300,6 +333,20 @@ static void review_menus(void) {
     screen("backups", NO_REQUEST, "ddpp");
     screen("backups-next", NO_REQUEST, "ddppd");
     screen("restore-action", NO_REQUEST, "ddpppd");
+    screen("recovery-picker", NO_REQUEST, "ddpdp");
+    screen("recovery-action", NO_REQUEST, "ddpdppd");
+    screen("recovery-done", NO_REQUEST, "ddpdppdp");
+    screen("spl-picker", NO_REQUEST, "ddpddp");
+    screen("custom-action", NO_REQUEST, "ddpddppd");
+    screen("userdata-picker", NO_REQUEST, "ddpdddp");
+    screen("userdata-action", NO_REQUEST, "ddpdddppd");
+    screen("backup-parent", NO_REQUEST, "ddpdddpup");
+    interrupted_data = 1;
+    screen("userdata-retry", NO_REQUEST, "");
+    interrupted_data = 0;
+    interrupted_recovery = 1;
+    screen("recovery-retry", NO_REQUEST, "");
+    interrupted_recovery = 0;
     screen("log-entry", NO_REQUEST, "uuppp");
     screen("mount", NO_REQUEST, "uupdp");
     screen("eject", NO_REQUEST, "uupddp");
@@ -328,8 +375,8 @@ static void review_menus(void) {
     screen("empty-folder", NO_REQUEST, "pdp");
     screen("folder-return", NO_REQUEST, "pdpp");
     screen("long-confirm", NO_REQUEST, "pppp");
-    screen("backup-folders", NO_REQUEST, "ddppddddd");
-    screen("nested-backup", NO_REQUEST, "ddpppp");
+    screen("backup-folders", NO_REQUEST, "ddppupupddddd");
+    screen("nested-backup", NO_REQUEST, "ddppupuppp");
     screen("log-last", NO_REQUEST, "uupp");
     screen("log-middle", NO_REQUEST, "uuppuuuu");
     screen("log-back", NO_REQUEST, "uuppd");
@@ -349,7 +396,7 @@ static void review_menus(void) {
     screen("custom-saved", NO_REQUEST, "dpddpdp");
     screen("stock-prompt", NO_REQUEST, "uupdddp");
     screen("stock-action", NO_REQUEST, "uupdddpd");
-    error_screen("spl-failed", "uupdddpdp", CHANGE_SPL, "Need stock-spl.bin on SD");
+    error_screen("spl-failed", "uupdddpdp", CHANGE_SPL, "Need stock SPL backup");
     screen("stock-restored", NO_REQUEST, "uupdddpdp");
     spl = BOOT_UNKNOWN;
     screen("unknown-spl", NO_REQUEST, "dddp");
@@ -380,7 +427,9 @@ int main(int argc, char **argv) {
     if (!setjmp(end)) recovery_menu("Userdata not mounted");
     drive(NO_REQUEST, "HTppITp");
     assert(reviewed == 1 && !writes && !rebooted); /* Cancel by default */
-    drive(NO_REQUEST, "ddppMdNdT"); /* Two overflowing names, then Back. */
+    missing_folders = 2;
+    drive(NO_REQUEST, "ddppMdNdT"); /* Legacy card: two overflowing names, then Back. */
+    missing_folders = 0;
     many = 1;
     /* PLAY must leave the new folder list alone. Each volume hold must
      * move exactly as far as three separate taps in the other direction. */
@@ -390,8 +439,15 @@ int main(int argc, char **argv) {
     drive(NO_REQUEST, "puuddppp"); /* Last -> Back -> first -> nested image. */
     assert(reviewed == 1 && !writes);
     expected_path = "Archives/2026/MainOS.mtd";
-    drive(NO_REQUEST, "ddppppp");
+    drive(NO_REQUEST, "ddppupupppp"); /* MainOS -> backup -> SD -> Archives -> 2026 */
     assert(reviewed == 1 && !writes);
+    missing_folders = 1;
+    drive(NO_REQUEST, "ddppupppp"); /* Start in backup/ when MainOS/ isn't there. */
+    assert(reviewed == 1 && !writes);
+    missing_folders = 2;
+    drive(NO_REQUEST, "ddppppp"); /* No backup/ either: start at SD root. */
+    assert(reviewed == 1 && !writes);
+    missing_folders = 0;
     expected_path = "DiscOS-2.71.squashfs";
     drive(NO_REQUEST, "pdppddddp"); /* Empty, .., refocus Empty, then first file. */
     assert(reviewed == 1 && !writes);
@@ -420,8 +476,28 @@ int main(int argc, char **argv) {
     assert(saved == 1 && saved_target == BACKUP_USERDATA && !writes);
     drive(NO_REQUEST, "ddpup");
     assert(!reviewed && !writes && !saved);
+    expected_path = "backup/MainOS/2026-12-22T09-54-00Z.squashfs";
     drive(NO_REQUEST, "ddpppRTdp");
-    assert(restored && rebooted);
+    assert(restored && saved_target == BACKUP_MAIN && rebooted);
+    expected_path = "backup/Recovery/2026-12-22T09-54-00Z.squashfs";
+    drive(NO_REQUEST, "ddpdppp");
+    assert(reviewed == 1 && !writes);
+    drive(NO_REQUEST, "ddpdppdp");
+    assert(restored && saved_target == BACKUP_RECOVERY && !rebooted);
+    interrupted_recovery = 1;
+    drive(NO_REQUEST, "ppdpp");
+    assert(restored && !interrupted_recovery && rebooted);
+    expected_path = "backup/userdata/2026-12-22T09-54-00Z.ubifs";
+    drive(NO_REQUEST, "ddpdddppp");
+    assert(reviewed == 1 && !writes);
+    drive(NO_REQUEST, "ddpdddppdp");
+    assert(restored && saved_target == BACKUP_USERDATA && !rebooted);
+    interrupted_data = 1;
+    drive(READY, "up"); /* No boot action when userdata is incomplete. */
+    assert(!writes && !rebooted && interrupted_data);
+    drive(NO_REQUEST, "ppdp");
+    assert(restored && !interrupted_data && !rebooted);
+    expected_path = NULL;
     drive(NO_REQUEST, "uuppL");
     assert(!writes && !rebooted);
     /* About -> Back restores the same Advanced selection, not the home screen. */
@@ -436,11 +512,14 @@ int main(int argc, char **argv) {
     assert(writes == 1 && spl == BOOT_CUSTOM && !rebooted);
     drive(NO_REQUEST, "dddpp");
     assert(!writes && spl == BOOT_CUSTOM);
-    drive(NO_REQUEST, "ddpdpp");
-    assert(!writes && !reviewed && spl == BOOT_CUSTOM);
-    drive(NO_REQUEST, "ddpdpdp");
-    assert(writes == 1 && !reviewed && spl == BOOT_STOCK);
-    spl = BOOT_CUSTOM;
+    expected_path = "backup/SPL/2026-12-22T09-54-00Z.bin";
+    drive(NO_REQUEST, "ddpddppp");
+    assert(!writes && reviewed && spl == BOOT_CUSTOM);
+    drive(NO_REQUEST, "ddpddppdp");
+    assert(writes == 1 && restored && spl == BOOT_STOCK);
+    drive(NO_REQUEST, "ddpddppdp");
+    assert(writes == 1 && restored && spl == BOOT_CUSTOM);
+    expected_path = NULL;
     drive(NO_REQUEST, "uupdddpdp");
     assert(writes == 1 && spl == BOOT_STOCK);
     drive(READY, "");

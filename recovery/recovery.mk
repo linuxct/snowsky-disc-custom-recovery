@@ -17,7 +17,7 @@ RLIBS := $(R)/liblvgl.a $(R)/ft/libfreetype.a
 RLINK := -pthread -Wl,--gc-sections,-rpath-link,$(R)/runtime/lib -L$(R)/runtime/usr/lib -l:libcrypto.so.1.1 -lm -ldl
 ENGINE_SRC := $(ENG)/gpio.c $(ENG)/squash.c
 RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c \
-        recovery/recovery_image.c recovery/userdata.c
+        recovery/recovery_image.c recovery/userdata.c recovery/backup.c
 LZO := .build/lzo-2.10
 INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
 LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
@@ -70,10 +70,18 @@ $(LZO)/minilzo/minilzo.c:
 	echo "c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072  $$tmp" | sha256sum -c -; \
 	tar -xzf "$$tmp" -C .build lzo-2.10/include lzo-2.10/minilzo lzo-2.10/COPYING
 
-$(R)/recovery-ui: $(RSRC) $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o $(INSPECT)
+$(R)/stock-id.h: $(STOCK) $(OTA_INFO)
+	set -e; sha=$$(sha256sum "$<"); size=$$(stat -Lc %s "$<"); \
+	printf '#define RECOVERY_STOCK_SHA "%s"\n#define RECOVERY_STOCK_BYTES %su\n' \
+		"$${sha%% *}" "$$size" > $@
+
+$(R)/linuxrc: recovery/linuxrc.c recovery/recovery.mk | $(R)/inputs
+	$(CC) $(ABI) $(RFLAGS) -s $< -o $@
+
+$(R)/recovery-ui: $(RSRC) $(RHEAD) $(R)/stock-id.h $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o $(INSPECT)
 	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) $(LZOFLAGS) -s $(RSRC) $(INSPECT) $(ENGINE_SRC) $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
 
-$(RECOVERY): $(R)/recovery-ui recovery/S98FIIO_recovery recovery/package.sh $(STOCK) $(OTA_INFO)
+$(RECOVERY): $(R)/recovery-ui $(R)/linuxrc recovery/S21mount_ubifs recovery/S98FIIO_recovery recovery/package.sh $(STOCK) $(OTA_INFO)
 	fakeroot -- bash recovery/package.sh "$(STOCK)" $@
 
 $(R)/package.h: $(RECOVERY) $(STOCK)
@@ -81,29 +89,36 @@ $(R)/package.h: $(RECOVERY) $(STOCK)
 	printf '#define PACKAGE_SHA "%s"\n#define STOCK_SHA "%s"\n#define STOCK_SIZE %su\n' \
 		"$${package%% *}" "$${stock%% *}" "$$size" > $@
 
-$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h $(R)/package.h $(R)/inputs recovery/recovery.mk
-	$(CC) $(ABI) $(RFLAGS) -s $< $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
+$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h recovery/backup.c recovery/backup.h recovery/card.h $(R)/package.h $(R)/inputs recovery/recovery.mk
+	$(CC) $(ABI) $(RFLAGS) -s $< recovery/backup.c $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
 
-HOST_TESTS := $(addprefix $(R)/test_,input actions storage linux_spl slot nand power image recovery_image userdata)
+HOST_TESTS := $(addprefix $(R)/test_,input backup actions storage linux_spl slot nand power image linuxrc recovery_image userdata)
 HOSTLINK := -Wl,--gc-sections -lcrypto
 
 $(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(UIFLAGS) $< $(HOSTLINK) -o $@
 
-$(R)/test_actions: tests/test_actions.c recovery/actions.c $(RHEAD) $(R)/inputs $(INSPECT)
-	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
+$(R)/test_linuxrc: tests/test_linuxrc.c recovery/linuxrc.c recovery/recovery.mk | $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(HOSTLINK) -o $@
 
-$(R)/test_recovery_image $(R)/test_userdata: $(R)/test_%: tests/test_%.c recovery/%.c $(RHEAD) $(R)/inputs
+$(R)/test_backup: tests/test_backup.c recovery/backup.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c $(RHEAD) $(R)/inputs
-	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
+$(R)/test_storage: $(R)/stock-id.h
+$(R)/test_actions $(R)/test_storage: $(R)/test_%: tests/test_%.c recovery/%.c recovery/backup.c $(RHEAD) $(R)/inputs $(INSPECT)
+	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) -DCARD='"card"' $< recovery/backup.c $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_storage: tests/test_storage.c recovery/storage.c $(RHEAD) $(R)/inputs $(INSPECT)
+$(R)/test_recovery_image: tests/test_recovery_image.c recovery/recovery_image.c $(R)/stock-id.h $(RHEAD) $(R)/inputs $(INSPECT)
 	$(HOSTCC) $(RFLAGS) $(LZOFLAGS) $< $(INSPECT) $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_slot: tests/test_slot.c recovery/slot.h recovery/boot-flag.h $(R)/inputs recovery/recovery.mk
-	$(HOSTCC) $(RFLAGS) $< $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
+$(R)/test_userdata: tests/test_userdata.c recovery/userdata.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c recovery/backup.c $(RHEAD) $(R)/inputs
+	$(HOSTCC) $(RFLAGS) -DCARD='"."' $< recovery/backup.c $(ENG)/squash.c $(HOSTLINK) -o $@
+
+$(R)/test_slot: tests/test_slot.c recovery/slot.h recovery/boot-flag.h recovery/backup.h recovery/backup.c recovery/card.h $(R)/inputs recovery/recovery.mk
+	$(HOSTCC) $(RFLAGS) -DCARD='"card"' $< recovery/backup.c $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_nand: $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(ENG)/tests/test_nand.c $(ENG)/gpio.c $(ENG)/squash.c $(HOSTLINK) -o $@
@@ -111,9 +126,9 @@ $(R)/test_nand: $(R)/inputs
 $(R)/test_power $(R)/test_image: $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(ENG)/tests/$(@F).c $(HOSTLINK) -o $@
 
-$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c recovery/platform.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
+$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c recovery/platform.c recovery/backup.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
 	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep \
-		$< recovery/menu.c recovery/view.c $(ENG)/squash.c $(ENG)/gpio.c $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
+		$< recovery/menu.c recovery/view.c recovery/backup.c $(ENG)/squash.c $(ENG)/gpio.c $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
 
 $(R)/test_fb.so: tests/test_fb.c recovery/recovery.mk
 	mkdir -p $(@D)
@@ -154,6 +169,7 @@ $(R)/sample.squashfs $(R)/sample-recovery.squashfs: recovery/recovery.mk
 recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-recovery.squashfs
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
 	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
+	bash tests/test_mount_ubifs.sh
 
 # Build from public inputs only. No user boot dumps, flash tools or test
 # binaries belong in the download. The Recovery image embeds the same selector.

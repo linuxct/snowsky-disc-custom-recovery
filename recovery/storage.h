@@ -6,6 +6,7 @@
 #include <limits.h>
 #include "menu.h"
 
+const char *recovery_lock(void);
 const char *mount_card(void);
 const char *eject_card(void);
 int card_mounted(void);
@@ -18,10 +19,11 @@ struct card_entry {
 };
 struct listing {
     struct card_entry *entries;
-    int count;
+    int count, missing;
 };
-/* On success the caller owns entries, not a live SD mount. */
-const char *list_files(struct listing *files, const char *folder, int restore);
+/* Filter 0 selects install images; target + 1 selects that partition's backups.
+ * On success the caller owns entries, not a live SD mount. */
+const char *list_files(struct listing *files, const char *folder, int filter);
 const char *read_log(char *text, size_t capacity);
 
 #endif

@@ -316,7 +316,7 @@ static void show_list(const struct page *p, int focus) {
     int more_above = start > 0;
     int more_below = start + visible < p->count;
     if (p->files && !p->files->count)
-        label(134, 280, BODY, MUTED, p->restore ? "No MainOS backups" : "No .squashfs images");
+        label(134, 280, BODY, MUTED, p->restore ? "No matching backups" : "No .squashfs images");
     for (int i = 0; i < visible; ++i) {
         int index = start + i, selected = index == focus;
         int y = 186 + (2 * i - visible + 1) * 16;

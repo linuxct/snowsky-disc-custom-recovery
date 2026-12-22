@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Missing or damaged userdata is a recovery condition, not permission to
+# recreate a filesystem. An update guard must also survive a clean readback.
+set -eu
+case ${1:-} in
+    start) ;;
+    stop|restart|reload) exit 0 ;;
+    *) exit 1 ;;
+esac
+
+mtd=/sys/class/mtd/mtd7
+class=/sys/class/ubi
+[ "$(cat "$mtd/name")" = userdata ]
+[ "$(cat "$mtd/offset")" = 181403648 ]
+[ "$(cat "$mtd/size")" = 87031808 ]
+[ "$(cat "$mtd/erasesize")" = 131072 ]
+[ "$(cat "$mtd/writesize")" = 2048 ]
+
+find_userdata() {
+    ubi=
+    for path in "$class"/ubi[0-9]*; do
+        [ -r "$path/mtd_num" ] || continue
+        [ "$(cat "$path/mtd_num")" = 7 ] || continue
+        [ -z "$ubi" ] || exit 1
+        ubi=${path##*/}
+    done
+}
+
+wait_node() {
+    left=500
+    while [ ! -c "$1" ]; do
+        [ "$left" -gt 0 ] || exit 1
+        usleep 10000
+        left=$((left - 1))
+    done
+    [ ! -L "$1" ]
+}
+
+find_userdata
+if [ -z "$ubi" ]; then
+    wait_node /dev/ubi_ctrl
+    n=0
+    while [ -e "$class/ubi$n" ]; do n=$((n + 1)); done
+    ubiattach -m 7 -d "$n"
+    find_userdata
+    [ "$ubi" = "ubi$n" ]
+fi
+
+vol=$class/${ubi}_0
+case $(cat "$vol/name") in
+    user_data|userdata) ;;
+    *) exit 1 ;;
+esac
+[ "$(cat "$class/$ubi/volumes_count")" = 1 ]
+if [ -e "$class/$ubi/ro_mode" ]; then [ "$(cat "$class/$ubi/ro_mode")" = 0 ]; fi
+[ "$(cat "$vol/type")" = dynamic ]
+[ "$(cat "$vol/corrupted")" = 0 ]
+[ "$(cat "$vol/upd_marker")" = 0 ]
+node=/dev/${ubi}_0
+wait_node "$node"
+# This BusyBox has ls but no stat applet. Check mdev's character node.
+set -- $(ls -ln "$node")
+[ "${5%,}:$6" = "$(cat "$vol/dev")" ]
+[ -d /usr/data ] && [ ! -L /usr/data ] || exit 1
+if mountpoint -q /usr/data; then exit 1; fi
+exec mount -o sync -t ubifs "$node" /usr/data

@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef RECOVERY_ACTIONS_H
 #define RECOVERY_ACTIONS_H
-#include "session.h"
+#include "backup.h"
 
 /* Caller holds device_lock(1), serializes calls and provides a freshly mounted
  * CARD during file operations. NULL means success. No function reboots. */
-enum backup_target { BACKUP_MAIN, BACKUP_RECOVERY, BACKUP_SPL, BACKUP_USERDATA, BACKUP_COUNT };
 const char *archive_backup(enum backup_target target, unsigned char sha[SHA_LEN]);
 const char *os_backup(unsigned char sha[SHA_LEN]);
 const char *os_review(const char *relative, int restore, unsigned char sha[SHA_LEN]);
@@ -19,7 +18,9 @@ const char *os_boot_recovery(void);
 enum boot_image { BOOT_UNKNOWN, BOOT_STOCK, BOOT_CUSTOM };
 const char *spl_review(enum boot_image *installed);
 const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]);
-const char *spl_review_backup(unsigned char sha[SHA_LEN]);
+const char *spl_review_backup(unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]);
+const char *spl_check_copy(const struct image *img, enum boot_image *installed);
+const char *spl_restore(const struct image *img);
 const char *spl_apply(enum boot_image expected);
 /* True after an uncertain block-zero erase until a verified repair. */
 int spl_unsafe(void);

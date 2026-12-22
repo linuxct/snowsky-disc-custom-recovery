@@ -10,5 +10,12 @@ struct snapshot;
 const char *snapshot_append(struct snapshot *out, const void *buf, size_t size);
 const char *read_userdata(struct snapshot *out);
 const char *read_recovery(struct snapshot *out);
+const char *recovery_check(const struct image *img);
+const char *recovery_restore(const struct image *img);
+int recovery_incomplete(void);
+const char *guard_userdata_boot(int resuming);
+const char *userdata_check(const struct image *img);
+const char *userdata_restore(const struct image *img);
+int userdata_interrupted(void);
 
 #endif

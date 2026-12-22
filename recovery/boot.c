@@ -11,11 +11,11 @@
 #include <sys/sysmacros.h>
 #include <unistd.h>
 #include "actions.h"
+#include "backup.h"
 #include "device.h"
 #include "custom-spl.h"
 
-#define BOOT_BACKUP CARD "/stock-spl.bin"
-#define CUSTOM_BACKUP CARD "/custom-spl.bin"
+#define LEGACY_STOCK "stock-spl.bin"
 #define ERASE_GUARD "/tmp/.disc-spl-unsafe"
 #define PAGE_BYTES 2048u
 #define OOB_BYTES 64u
@@ -24,6 +24,8 @@
 _Static_assert(BLOCK_SIZE_BYTES == 64 * PAGE_BYTES, "DISC eraseblock");
 _Static_assert(sizeof custom_spl_patch == 0x2a0c - 0x2940, "DISC selector");
 static unsigned char boot[2 * MIB];
+static unsigned char boot_sha[SHA_LEN];
+static unsigned char block[BLOCK_SIZE_BYTES];
 
 /* Linux, unlike the USB writer, uses the bound driver's NAND operations.
  * Its probe can run again on resume, and early messages can leave the ring.
@@ -148,15 +150,18 @@ static unsigned char crc7(unsigned start, unsigned end) {
     return v >> 1;
 }
 
-static enum boot_image identity(void) {
-    unsigned char digest[SHA_LEN];
+static enum boot_image pinned(const unsigned char digest[SHA_LEN]) {
     char hex[65];
-    if (boot[9] != crc7(0x800, 0x40e4) || boot[14] != crc7(0x100, 0x200) ||
-        boot[15] != crc7(0, 15) || hash_block(boot, sizeof boot, digest)) return BOOT_UNKNOWN;
     sha_text(digest, hex);
     if (!strcmp(hex, STOCK_BOOT_SHA)) return BOOT_STOCK;
     if (!strcmp(hex, CUSTOM_BOOT_SHA)) return BOOT_CUSTOM;
     return BOOT_UNKNOWN;
+}
+
+static enum boot_image identity(void) {
+    if (boot[9] != crc7(0x800, 0x40e4) || boot[14] != crc7(0x100, 0x200) ||
+        boot[15] != crc7(0, 15) || hash_block(boot, sizeof boot, boot_sha)) return BOOT_UNKNOWN;
+    return pinned(boot_sha);
 }
 
 static const char *read_boot(int fd, enum boot_image *installed) {
@@ -197,68 +202,90 @@ const char *spl_review(enum boot_image *installed) {
     return err;
 }
 
-static const char *save_spl(const char *path) {
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (fd < 0) return errno == EEXIST ? NULL : "Cannot create SPL backup";
-    int ok = write(fd, boot, sizeof boot) == sizeof boot && !fsync(fd);
-    if (close(fd) || !ok) {
-        unlink(path);
-        return "Cannot save SPL backup";
-    }
-    fd = open(CARD, O_DIRECTORY | O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return "Cannot open SD card";
-    ok = !fsync(fd) && !syncfs(fd);
-    return close(fd) || !ok ? "Cannot sync SD card" : NULL;
+static const char *write_spl(int fd, void *ctx) {
+    return write(fd, ctx, sizeof boot) == sizeof boot ? NULL : "Cannot save SPL backup";
 }
 
-static const char *open_spl_copy(struct image *copy, enum boot_image source) {
-    int stock = source == BOOT_STOCK;
-    if (image_open(copy, stock ? BOOT_BACKUP : CUSTOM_BACKUP, sizeof boot))
-        return stock ? "Need stock-spl.bin on SD" : "Cannot read custom-spl.bin";
-    char hex[65];
-    sha_text(copy->sha, hex);
-    if (copy->size != sizeof boot || strcmp(hex, stock ? STOCK_BOOT_SHA : CUSTOM_BOOT_SHA)) {
-        close(copy->fd);
-        return stock ? "Invalid stock-spl.bin" : "Invalid custom-spl.bin";
-    }
-    return NULL;
-}
-
-static const char *verify_spl_copy(enum boot_image source, unsigned char sha[SHA_LEN]) {
-    struct image copy;
-    const char *err = open_spl_copy(&copy, source);
-    if (err) return err;
-    memcpy(sha, copy.sha, SHA_LEN);
-    return close(copy.fd) ? "Cannot close SPL backup" : NULL;
+static const char *save_spl(void) {
+    return backup_save(BACKUP_SPL, ".bin", sizeof boot, boot_sha, write_spl, boot, NULL);
 }
 
 const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]) {
     const char *err = check_power();
     if (!err) err = spl_review(installed);
-    if (!err) err = save_spl(*installed == BOOT_STOCK ? BOOT_BACKUP : CUSTOM_BACKUP);
-    if (!err) err = verify_spl_copy(*installed, sha);
+    if (!err) err = save_spl();
+    if (!err) memcpy(sha, boot_sha, SHA_LEN);
     return err;
 }
 
-const char *spl_review_backup(unsigned char sha[SHA_LEN]) {
-    return verify_spl_copy(BOOT_STOCK, sha);
+static enum boot_image copy_identity(const struct image *img) {
+    if (img->size != sizeof boot || img->file_size != sizeof boot) return BOOT_UNKNOWN;
+    return pinned(img->sha);
 }
 
-/* Never accept a replacement SPL from the card. Only the exact original
- * full mtd0 is a rescue copy, including when a backup already existed. */
-static const char *prepare(int fd, enum boot_image expected) {
-    const char *err = expected == BOOT_STOCK ? save_spl(BOOT_BACKUP) : NULL;
-    if (err) return err;
+static const char *open_stock(struct image *stock, char relative[BACKUP_PATH]) {
+    if (backup_find(BACKUP_SPL, ".bin", STOCK_BOOT_SHA, relative))
+        strcpy(relative, LEGACY_STOCK);
+    if (backup_open(stock, BACKUP_SPL, relative)) return "Need verified stock SPL backup";
+    if (copy_identity(stock) == BOOT_STOCK) return NULL;
+    close(stock->fd);
+    return "Invalid stock SPL backup";
+}
+
+const char *spl_review_backup(unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]) {
     struct image stock;
-    err = open_spl_copy(&stock, BOOT_STOCK);
+    const char *err = open_stock(&stock, relative);
     if (err) return err;
+    memcpy(sha, stock.sha, SHA_LEN);
+    return close(stock.fd) ? "Cannot close SPL backup" : NULL;
+}
+
+static const char *already_installed(enum boot_image target) {
+    return target == BOOT_STOCK ? "Stock SPL already installed" : "Custom SPL already installed";
+}
+
+const char *spl_check_copy(const struct image *img, enum boot_image *installed) {
+    *installed = BOOT_UNKNOWN;
+    enum boot_image target = copy_identity(img);
+    if (target == BOOT_UNKNOWN) return "Unrecognized SPL backup";
+    const char *err = spl_review(installed);
+    if (!err && *installed == target) err = already_installed(target);
+    return err;
+}
+
+/* Recheck every approved block against the open file. Only block zero can
+ * change: the untouched physical tail must already match the backup. */
+static const char *load_spl(const struct image *img) {
+    const char *err = image_read_block(img, 0, boot);
+    for (unsigned i = 1; !err && i < sizeof boot / BLOCK_SIZE_BYTES; ++i) {
+        err = image_read_block(img, i, block);
+        if (!err && memcmp(boot + i * BLOCK_SIZE_BYTES, block, sizeof block))
+            err = "SPL backup tail mismatch";
+    }
+    return err;
+}
+
+static const char *prepare(int fd, enum boot_image expected, const struct image *img) {
+    struct image stock;
+    const char *err;
+    if (expected == BOOT_STOCK) {
+        /* Also require a fresh, read-back verified rescue copy when installing
+         * a pinned custom backup rather than the built-in selector. */
+        err = save_spl();
+        if (err) return err;
+    } else if (!img) {
+        char relative[BACKUP_PATH];
+        err = open_stock(&stock, relative);
+        if (err) return err;
+        img = &stock;
+    }
     enum boot_image live;
     err = read_boot(fd, &live);
     if (!err && live != expected) err = "SPL changed since approval";
-    if (!err && expected == BOOT_CUSTOM) err = image_read_block(&stock, 0, boot);
-    if (close(stock.fd) && !err) err = "Cannot close SPL backup";
+    if (!err && img) err = load_spl(img);
+    if (img == &stock && close(stock.fd) && !err) err = "Cannot close SPL backup";
     if (err) return err;
-    if (expected == BOOT_STOCK) {
+    if (!img) {
         memcpy(boot + 0x2940, custom_spl_patch, sizeof custom_spl_patch);
         boot[9] = crc7(0x800, 0x40e4);
         boot[15] = crc7(0, 15);
@@ -270,7 +297,6 @@ static const char *prepare(int fd, enum boot_image expected) {
  * stream. Verify every physical block including the table and untouched
  * tail in fresh storage, then require the independent full-image pin. */
 static const char *verify_boot(int fd, enum boot_image target) {
-    static unsigned char block[BLOCK_SIZE_BYTES];
     const char *err = NULL;
     unsigned verified = 0;
     hash_ctx *hash = hash_begin();
@@ -328,14 +354,13 @@ static const char *program(int fd, enum boot_image target) {
     return verify_boot(fd, target);
 }
 
-const char *spl_apply(enum boot_image expected) {
-    if (expected != BOOT_STOCK && expected != BOOT_CUSTOM) return "No approved SPL action";
-    enum boot_image live, target = expected == BOOT_STOCK ? BOOT_CUSTOM : BOOT_STOCK;
+static const char *change_spl(enum boot_image target, const struct image *img) {
+    enum boot_image live;
     int fd = -1;
     const char *err = open_boot(&fd, 1, &live);
-    if (!err && live != expected) err = "SPL changed since approval";
+    if (!err && live == target) err = already_installed(target);
     if (!err) err = check_power();
-    if (!err) err = prepare(fd, expected);
+    if (!err) err = prepare(fd, live, img);
     if (!err && identity() != target) err = "Unexpected SPL candidate";
     if (!err && install_state() != NO_REQUEST) err = "OS installation pending";
     if (!err) err = check_power();
@@ -353,4 +378,14 @@ const char *spl_apply(enum boot_image expected) {
     if (fd >= 0 && close(fd) && !err) err = "SPL close failed - do not reboot";
     if (!err && unlink(ERASE_GUARD)) err = "SPL guard stuck - do not reboot";
     return err;
+}
+
+const char *spl_apply(enum boot_image expected) {
+    if (expected != BOOT_STOCK && expected != BOOT_CUSTOM) return "No approved SPL action";
+    return change_spl(expected == BOOT_STOCK ? BOOT_CUSTOM : BOOT_STOCK, NULL);
+}
+
+const char *spl_restore(const struct image *img) {
+    enum boot_image target = copy_identity(img);
+    return target == BOOT_UNKNOWN ? "Unrecognized SPL backup" : change_spl(target, img);
 }

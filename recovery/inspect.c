@@ -109,18 +109,62 @@ static int lookup(struct reader *r, uint64_t dir, const char *name, uint64_t *ch
 
 static int file(int type) { return type == 2 || type == 3; } /* File or BusyBox link. */
 
-static const char *check(struct reader *r, int restore) {
+/* A directory entry alone can name an empty file, a non-executable or a
+ * dangling link. Accept the stock BusyBox links, not arbitrary link paths. */
+static int boot_file(struct reader *r, uint64_t dir, const char *name, unsigned mode,
+                     const char *link) {
+    uint64_t ref;
+    int type = lookup(r, dir, name, &ref);
+    if (!file(type)) return 0;
+    uint64_t pos = r->inodes + (ref >> 16);
+    unsigned char b[32];
+    if (pos >= r->dirs || load(r, pos, ref & 65535) || take(r, b, 24)) return 0;
+    unsigned inode = u16(b);
+    if (type == 3) {
+        size_t n = u32(b + 20);
+        return (inode == 3 || inode == 10) && link && n == strlen(link) && n <= sizeof b &&
+               !take(r, b, n) && !memcmp(b, link, n);
+    }
+    if (!(u16(b + 2) & mode) || take(r, b + 24, 8)) return 0;
+    return (inode == 2 && u32(b + 28)) || (inode == 9 && u64(b + 24));
+}
+
+static const char *check_sdcr(struct reader *r, uint64_t root) {
+    uint64_t bin, sbin, etc, init, usr, tools;
+    if (lookup(r, root, "bin", &bin) != 1 || lookup(r, root, "sbin", &sbin) != 1 ||
+        lookup(r, root, "etc", &etc) != 1 || lookup(r, etc, "init.d", &init) != 1 ||
+        lookup(r, root, "usr", &usr) != 1 || lookup(r, usr, "bin", &tools) != 1 ||
+        !boot_file(r, root, "linuxrc", 0111, "bin/busybox") ||
+        !boot_file(r, sbin, "init", 0111, "../bin/busybox") ||
+        !boot_file(r, bin, "busybox", 0111, NULL) ||
+        !boot_file(r, bin, "sh", 0111, "busybox") ||
+        !boot_file(r, etc, "inittab", 0444, NULL) ||
+        !boot_file(r, init, "rcS", 0111, NULL) ||
+        !boot_file(r, init, "S98FIIO_recovery", 0111, NULL) ||
+        !boot_file(r, etc, "fiio-recovery-stock", 0111, NULL) ||
+        !boot_file(r, tools, "recovery", 0111, NULL) ||
+        !boot_file(r, tools, "recovery-ui", 0111, NULL))
+        return "Not an SDCR Recovery image";
+    return NULL;
+}
+
+enum image_kind { MAIN_IMAGE, MAIN_BACKUP, SDCR_BACKUP };
+
+static const char *check(struct reader *r, enum image_kind kind) {
     unsigned char sb[96];
     uint32_t span;
     if (read_bytes(r, 0, sb, sizeof sb)) return "Cannot read image header";
     const char *err = image_main_span(sb, r->end, &span);
     if (err) return err;
-    if (restore && span != r->end) return "Wrong OS backup size";
+    if (kind == MAIN_BACKUP && span != r->end) return "Wrong OS backup size";
+    if (kind == SDCR_BACKUP && ((u64(sb + 40) + 4095) & ~4095ULL) != r->end)
+        return "Wrong Recovery backup size";
     r->end = u64(sb + 40);
     r->inodes = u64(sb + 64);
     r->dirs = u64(sb + 72);
     if (r->inodes < sizeof sb || r->dirs < r->inodes || r->dirs >= r->end) return "Invalid filesystem tables";
     uint64_t root = u64(sb + 32), etc, init, sbin;
+    if (kind == SDCR_BACKUP) return check_sdcr(r, root);
     if (lookup(r, root, "etc", &etc) != 1 || !file(lookup(r, etc, "inittab", NULL)) ||
         !file(lookup(r, root, "linuxrc", NULL)) || lookup(r, root, "sbin", &sbin) != 1 ||
         !file(lookup(r, sbin, "init", NULL))) return "Missing MainOS boot files";
@@ -130,7 +174,7 @@ static const char *check(struct reader *r, int restore) {
     return NULL;
 }
 
-const char *inspect_main(int fd, uint64_t size, const struct image *pinned, int restore) {
+static const char *inspect(int fd, uint64_t size, const struct image *pinned, enum image_kind kind) {
     if (size > MAX_BLOCKS * BLOCK_SIZE_BYTES) return "Image too large";
     struct reader *r = malloc(sizeof *r + (pinned ? BLOCK_SIZE_BYTES : 0));
     if (!r) return "Out of memory";
@@ -139,7 +183,15 @@ const char *inspect_main(int fd, uint64_t size, const struct image *pinned, int 
     r->pinned = pinned;
     r->block = UINT_MAX;
     r->cache = (unsigned char *)(r + 1);
-    const char *err = check(r, restore);
+    const char *err = check(r, kind);
     free(r);
     return err;
+}
+
+const char *inspect_main(int fd, uint64_t size, const struct image *pinned, int restore) {
+    return inspect(fd, size, pinned, restore ? MAIN_BACKUP : MAIN_IMAGE);
+}
+
+const char *inspect_recovery(const struct image *img) {
+    return inspect(img->fd, img->size, img, SDCR_BACKUP);
 }
