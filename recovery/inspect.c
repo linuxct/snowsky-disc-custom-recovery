@@ -129,7 +129,7 @@ static int boot_file(struct reader *r, uint64_t dir, const char *name, unsigned 
     return (inode == 2 && u32(b + 28)) || (inode == 9 && u64(b + 24));
 }
 
-static const char *check_sdcr(struct reader *r, uint64_t root) {
+static const char *check_recovery_files(struct reader *r, uint64_t root) {
     uint64_t bin, sbin, etc, init, usr, tools;
     if (lookup(r, root, "bin", &bin) != 1 || lookup(r, root, "sbin", &sbin) != 1 ||
         lookup(r, root, "etc", &etc) != 1 || lookup(r, etc, "init.d", &init) != 1 ||
@@ -164,7 +164,7 @@ static const char *check(struct reader *r, enum image_kind kind) {
     r->dirs = u64(sb + 72);
     if (r->inodes < sizeof sb || r->dirs < r->inodes || r->dirs >= r->end) return "Invalid filesystem tables";
     uint64_t root = u64(sb + 32), etc, init, sbin;
-    if (kind == SDCR_BACKUP) return check_sdcr(r, root);
+    if (kind == SDCR_BACKUP) return check_recovery_files(r, root);
     if (lookup(r, root, "etc", &etc) != 1 || !file(lookup(r, etc, "inittab", NULL)) ||
         !file(lookup(r, root, "linuxrc", NULL)) || lookup(r, root, "sbin", &sbin) != 1 ||
         !file(lookup(r, sbin, "init", NULL))) return "Missing MainOS boot files";
