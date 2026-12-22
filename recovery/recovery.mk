@@ -51,8 +51,12 @@ $(R)/custom-spl.h: $(SPL_DIR)/custom-spl-patch.bin spl/factory.py recovery/selec
 	mkdir -p $(@D)
 	PYTHONPATH=. python3 recovery/selector.py > $@
 
+# The SDK passes find order to ar, which also preserves existing member positions.
+# A fresh, sorted archive keeps the installer and standalone SDCR hashes identical.
 $(R)/liblvgl.a: $(R)/inputs recovery/recovery.mk
+	rm -f $@
 	+$(MAKE) -s -C $(SDK)/lvgl CC="$(abspath $(shell command -v $(CC)))" AR="$(abspath $(shell command -v $(CROSS)ar))" \
+		SOURCES='$$(sort $$(shell find $$(SRC_DIR)/src -name "*.c"))' \
 		CFLAGS='$(ABI) -Os -ffunction-sections -fdata-sections -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE' \
 		OBJ_DIR=$(abspath $(R)/lvobj) OUT=$(abspath $@)
 
