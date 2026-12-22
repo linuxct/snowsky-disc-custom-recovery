@@ -10,7 +10,7 @@ Install firmware and make or restore backups on the SNOWSKY DISC, even when Main
 
 ## Install and open SDCR
 
-1. Charge the player, then extract **`disc-custom-firmware-installer-sdcr.zip`** to the SD card root. Use the [installer builds](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/actions) if it's not in a release yet.
+1. Charge the player, then download [disc-custom-firmware-installer.zip](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/latest/download/disc-custom-firmware-installer.zip) and extract it to the SD card root.
 2. In FiiO MainOS, open **CFW Installer → Install SDCR**. This replaces the Recovery filesystem and kernel, not MainOS. The only change inside Linux is the startup image.
 3. Choose **Reboot to recovery**. Use **VOL+ / VOL−** to move and **PLAY** to select.
 

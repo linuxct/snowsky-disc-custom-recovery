@@ -165,7 +165,7 @@ jobs:
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<'NOTES'
-          **Recovery** — Use the SDCR edition of the installer applet. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
+          **Recovery** — Use the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) and choose **Install SDCR**. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
 
           **Emergency rescue** — `sdcr-rescue.zip` contains the stock bootloader and both original Recovery images. [Read the compatibility checks and instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) before using it. It does not restore MainOS. Verify the ZIP with `sdcr-rescue.zip.sha256`.
 
