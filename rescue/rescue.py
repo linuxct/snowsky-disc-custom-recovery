@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""DISC stock rescue. Default: inspect in mask ROM without writing NAND. Remove the SD first."""
+"""DISC stock rescue. Default: inspect in mask ROM without writing NAND."""
 import argparse
 import ast
 from dataclasses import dataclass
@@ -248,7 +248,7 @@ class Rescue:
         if not authorized:
             print('Read-only inspection finished. No NAND writes.')
             return
-        print('This erases the changed blocks. Remove the SD. Maintain stable USB power.\n'
+        print('This erases the changed blocks. Maintain stable USB power.\n'
               'Interruption can leave the DISC unbootable. The boot selector will NOT be cleared.')
         if input('Type RESTORE DISC to arm: ') != 'RESTORE DISC':
             raise RuntimeError('Cancelled; no writes requested')
@@ -281,7 +281,7 @@ class Rescue:
             raise
         print('Verified stock boot, Recovery kernel and filesystem. Release PLAY and power off.')
         if self.flag == self.run.RECOVERY:
-            print('Recovery is still pending. Leave the SD out; the stock updater may run.')
+            print('Recovery is still pending. The stock updater may run.')
 
 
 def connect(kit, restore):
@@ -297,7 +297,7 @@ def connect(kit, restore):
     devices = list(usb.core.find(find_all=True, idVendor=0xa108, idProduct=0xeaef, backend=backend))
     if len(devices) != 1:
         raise RuntimeError(f'Expected exactly one DISC in mask ROM, found {len(devices)}. '
-                           'Remove SD, power off, hold VOL-, plug in USB, release VOL-.')
+                           'Power off, hold VOL-, plug in USB, release VOL-.')
     dev = devices[0]
     try:
         usb.util.claim_interface(dev, 0)

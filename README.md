@@ -28,8 +28,8 @@ Use a computer if the DISC won't boot after a bootloader or Recovery write. **Th
 
 > Experimental. USB rescue is limited to the supported DISC layout and C892 NAND. Unknown boot images, bad blocks or an unverified device stop the restore. Don't bypass these checks.
 
-1. Download **`sdcr-rescue.zip`** and **`sdcr-rescue.zip.sha256`** from the [same release](https://github.com/linuxct/snowsky-disc-custom-recovery/releases). Compare the ZIP's SHA-256 with the published checksum. Extract the **whole** ZIP, including `.build`, to a new folder.
-2. **Remove the SD card.** Power off, hold **VOL−**, connect a USB data cable to the computer, then release VOL−. The screen stays dark in mask ROM. Disconnect other DISC players.
+1. Download **`sdcr-rescue.zip`** and **`sdcr-rescue.zip.sha256`** together from the [installer release](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases) or [SDCR release](https://github.com/linuxct/snowsky-disc-custom-recovery/releases). Compare the ZIP's SHA-256 with the published checksum. Extract the **whole** ZIP, including `.build`, to a new folder.
+2. Power off, hold **VOL−**, connect a USB data cable to the computer, then release VOL−. The screen stays dark in mask ROM. Disconnect other DISC players.
 3. With Python 3.9+ installed, open a terminal in the extracted folder. Run the commands for your system. The first run without options inspects the player **without writing**.
 
 **macOS / Linux**
@@ -52,6 +52,6 @@ rescue.cmd
 
 **Restore:** If inspection passes and repairs are needed, power off and enter mask ROM again. Run **`sh rescue.sh --restore`** or **`rescue.cmd --restore`**. Type `RESTORE DISC` and hold **PLAY** when prompted. Release and hold again if asked to restore the SPL.
 
-Keep USB connected until all three images verify. Power off, then start with the SD card still removed. If verification fails, **stop** and save the terminal output. If Recovery was pending, FiiO's updater may still start.
+Keep USB connected until all three images verify. If verification fails, **stop** and save the terminal output. On success, power off and restart. If Recovery was pending, FiiO's updater may still start.
 
 [AGPL-3.0](LICENSE) · USB rescue uses [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). FiiO firmware is separate from the project license.
