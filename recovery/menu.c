@@ -45,19 +45,20 @@ static void show_log(void) {
 }
 
 static const char *const partition[] = {"MainOS", "Recovery", "SPL", "Userdata"};
+enum { PARTITION_COUNT = sizeof partition / sizeof partition[0] };
 
 static int choose_partition(const char *title) {
     struct page choices = {.title = title, .message = "Select a partition",
         .icon = {INSTALL_ICON, RESTORE_ICON, SPL_ICON, SD_CARD_ICON, BACK_ICON},
-        .count = BACKUP_COUNT + 1, .icon_column = 1};
-    for (int i = 0; i < BACKUP_COUNT; ++i) choices.row[i] = partition[i];
-    choices.row[BACKUP_COUNT] = "Back";
+        .count = PARTITION_COUNT + 1, .icon_column = 1};
+    for (int i = 0; i < PARTITION_COUNT; ++i) choices.row[i] = partition[i];
+    choices.row[PARTITION_COUNT] = "Back";
     return choose(&choices, BACKUP_MAIN);
 }
 
 static void backup(void) {
     int target = choose_partition("Backup");
-    if (target == BACKUP_COUNT) return;
+    if (target == PARTITION_COUNT) return;
     char prompt[48];
     snprintf(prompt, sizeof prompt, "Save %s to SD", partition[target]);
     const char *warning = target == BACKUP_USERDATA ? "Contains private data\nStored without encryption" :
@@ -362,7 +363,7 @@ void recovery_menu(const char *lock_error) {
         case 1: backup(); break;
         case 2: {
             int target = choose_partition("Restore");
-            if (target != BACKUP_COUNT) err = select_image(1, target);
+            if (target != PARTITION_COUNT) err = select_image(1, target);
             break;
         }
         case 3: bootloader(0); break;

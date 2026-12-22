@@ -9,11 +9,13 @@
 
 const char *const backup_folder[BACKUP_COUNT] = {
     [BACKUP_MAIN] = "backup/MainOS", [BACKUP_RECOVERY] = "backup/Recovery",
-    [BACKUP_SPL] = "backup/SPL", [BACKUP_USERDATA] = "backup/userdata"
+    [BACKUP_SPL] = "backup/SPL", [BACKUP_USERDATA] = "backup/userdata",
+    [BACKUP_RECOVERY_KERNEL] = "backup/RecoveryKernel"
 };
 static const unsigned limits[BACKUP_COUNT] = {
     [BACKUP_MAIN] = MAX_BLOCKS * BLOCK_SIZE_BYTES, [BACKUP_RECOVERY] = 25u << 20,
-    [BACKUP_SPL] = 2u << 20, [BACKUP_USERDATA] = 83u << 20
+    [BACKUP_SPL] = 2u << 20, [BACKUP_USERDATA] = 83u << 20,
+    [BACKUP_RECOVERY_KERNEL] = 8u << 20
 };
 
 int backup_timestamp(const char *name) {
@@ -27,7 +29,8 @@ static int extension_ok(enum backup_target target, const char *ext) {
     switch (target) {
     case BACKUP_MAIN: return !strcmp(ext, ".squashfs");
     case BACKUP_RECOVERY: return !strcmp(ext, ".squashfs") || !strcmp(ext, ".mtd");
-    case BACKUP_SPL: return !strcmp(ext, ".bin");
+    case BACKUP_SPL:
+    case BACKUP_RECOVERY_KERNEL: return !strcmp(ext, ".bin");
     case BACKUP_USERDATA: return !strcmp(ext, ".ubifs");
     default: return 0;
     }
@@ -37,6 +40,7 @@ int backup_candidate(enum backup_target target, const char *folder, const char *
     if ((unsigned)target >= BACKUP_COUNT) return 0;
     for (unsigned i = 0; i < BACKUP_COUNT; ++i)
         if (!strcasecmp(folder, backup_folder[i]) && i != (unsigned)target) return 0;
+    if (target == BACKUP_RECOVERY_KERNEL && strcasecmp(folder, backup_folder[target])) return 0;
     if (backup_timestamp(name)) return extension_ok(target, name + 20);
     if (!strcasecmp(folder, backup_folder[target])) return 0;
     /* Old root-level rescue copies have no sidecar. Their consumers must

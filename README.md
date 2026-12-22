@@ -19,7 +19,8 @@ Install firmware and make or restore backups on the SNOWSKY DISC, even when Main
 ## Firmware and backups
 
 - **Install** selects a trusted MainOS `.squashfs`. If you already chose firmware in the applet, SDCR starts that install automatically. If it stops, choose **Retry**, **Choose image** or **Restore**.
-- **Backup / Restore** covers MainOS, Recovery, SPL and userdata. Keep each file in `backup/<partition>/` with its `.sha256.txt` companion. Userdata is **not encrypted**. Only recognized SPL images are accepted.
+- **Backup / Restore** uses `backup/MainOS/`, `backup/Recovery/`, `backup/SPL/` and `backup/userdata/`. Keep each file with its `.sha256.txt` companion. Userdata is **not encrypted**. Only recognized SPL images are accepted.
+- **Recovery** in this menu means the filesystem. To restore both the original kernel and filesystem, use **Restore stock** in the installer applet. It looks for the original kernel in `backup/RecoveryKernel/`.
 - **Advanced → Set device RTC** sets the clock used for backup names. If the year is before 2025, setup opens automatically. Enter the date and time in **UTC**. **VOL+ / VOL−** change a value, **PLAY** advances or saves, and a short **POWER** press goes back.
 
 ## Emergency rescue

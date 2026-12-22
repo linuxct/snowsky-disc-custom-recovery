@@ -106,7 +106,7 @@ int main(void) {
     mounted = 1;
     assert(list_files(&files, "backup/SPL", BACKUP_SPL + 1) && files.missing && !mounted);
     assert(!mkdir(CARD "/backup", 0700));
-    const char *const extensions[] = {".squashfs", ".squashfs", ".bin", ".ubifs"};
+    const char *const extensions[] = {".squashfs", ".squashfs", ".bin", ".ubifs", ".bin"};
     for (int i = 0; i < BACKUP_COUNT; ++i) {
         char folder[64], file[128], sidecar[160];
         snprintf(folder, sizeof folder, CARD "/%s", backup_folder[i]);

@@ -5,7 +5,11 @@
 
 #define BACKUP_PATH 192
 #define BACKUP_SUFFIX ".sha256.txt"
-enum backup_target { BACKUP_MAIN, BACKUP_RECOVERY, BACKUP_SPL, BACKUP_USERDATA, BACKUP_COUNT };
+enum backup_target {
+    BACKUP_MAIN, BACKUP_RECOVERY, BACKUP_SPL, BACKUP_USERDATA,
+    BACKUP_RECOVERY_KERNEL, /* Installer only; never a standalone flash choice. */
+    BACKUP_COUNT
+};
 extern const char *const backup_folder[BACKUP_COUNT];
 int backup_timestamp(const char *name);
 int backup_candidate(enum backup_target target, const char *folder, const char *name);

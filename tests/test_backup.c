@@ -43,6 +43,15 @@ int main(void) {
     assert(f && fgets(record, sizeof record, f) && fgetc(f) == EOF && !fclose(f));
     assert(!strncmp(record, hex, 64) && !strcmp(record + 64, "  " FIRST "\n"));
     struct image img;
+    char kernel[BACKUP_PATH];
+    assert(!backup_save(BACKUP_RECOVERY_KERNEL, ".bin", 4, sha, copy, "data", kernel));
+    assert(!strcmp(kernel, "backup/RecoveryKernel/2026-12-22T09-54-00Z.bin"));
+    assert(!backup_find(BACKUP_RECOVERY_KERNEL, ".bin", hex, found) && !strcmp(found, kernel));
+    assert(!backup_open(&img, BACKUP_RECOVERY_KERNEL, kernel) && !close(img.fd));
+    assert(backup_open(&img, BACKUP_SPL, kernel));
+    assert(backup_open(&img, BACKUP_RECOVERY, kernel));
+    assert(backup_save(BACKUP_RECOVERY_KERNEL, ".mtd", 4, sha, copy, "data", NULL));
+    assert(backup_save(BACKUP_RECOVERY_KERNEL, ".bin", (8u << 20) + 1, sha, copy, "data", NULL));
     assert(!backup_open(&img, BACKUP_USERDATA, path) && !close(img.fd));
     assert(backup_open(&img, BACKUP_RECOVERY, path));
     assert(backup_open(&img, BACKUP_USERDATA, "backup/../backup/userdata/" FIRST));
