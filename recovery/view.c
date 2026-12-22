@@ -189,6 +189,11 @@ static void icon(lv_event_t *event) {
         STROKE(-8, 2, 8, 2);
         STROKE(-8, 7, 8, 7);
         break;
+    case CLOCK_ICON:
+        lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
+        STROKE(0, -5, 0, 0);
+        STROKE(0, 0, 4, 2);
+        break;
     case INFO_ICON:
         lv_draw_arc(ctx, &arc, &center, 10, 0, 360);
         STROKE(0, -5, 0, -4);
@@ -348,6 +353,41 @@ static void show_list(const struct page *p, int focus) {
     label(316, 180, SMALL, AMBER, focus ? position : parent ? "Parent folder" : "Back to menu");
 }
 
+void view_clock(const int values[6], int field, int automatic) {
+    static const char *const names[] = {"Year", "Month", "Day", "Hour", "Minute", "Second"};
+    clear();
+    int time = field >= 3;
+    label(51, 217, TITLE, GREEN, time ? "Adjust time" : "Adjust date");
+    char subtitle[48];
+    if (time) snprintf(subtitle, sizeof subtitle, "%04d-%02d-%02d  ·  UTC", values[0], values[1], values[2]);
+    else snprintf(subtitle, sizeof subtitle, "%s", automatic ? "Device clock needs setting" : "Device clock  ·  UTC");
+    label(82, 262, BODY, MUTED, subtitle);
+    for (int i = 0; i < 3; ++i) {
+        int n = (time ? 3 : 0) + i, active = field == n, x = (i - 1) * 99;
+        enum color color = active ? AMBER : WHITE;
+        lv_obj_set_x(label(126, 92, active ? EMPHASIS : BODY, active ? AMBER : MUTED, names[n]), x);
+        lv_obj_t *cell = box(176, 90, 60);
+        lv_obj_set_x(cell, x);
+        lv_obj_set_style_bg_opa(cell, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(cell, lv_color_hex(active ? 0x261e10 : 0x101a29), 0);
+        lv_obj_set_style_radius(cell, 16, 0);
+        if (active) {
+            lv_obj_set_style_border_width(cell, 2, 0);
+            lv_obj_set_style_border_color(cell, lv_color_hex(AMBER), 0);
+        }
+        char value[12];
+        snprintf(value, sizeof value, "%02d", values[n]);
+        lv_obj_set_x(label(176, 86, TITLE, color, value), x);
+    }
+    label(238, 250, BODY, WHITE, "Vol + / −  Adjust");
+    label(268, 220, EMPHASIS, AMBER, field == 5 ? "PLAY  Save" : "PLAY  Next");
+    lv_obj_t *back = label(303, 182, SMALL, MUTED, field ? "POWER  Back" :
+                           automatic ? "POWER  Skip" : "POWER  Cancel");
+    lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(back, select_row, LV_EVENT_CLICKED, NULL);
+    lv_refr_now(NULL);
+}
+
 void view_show(const struct page *p, int focus) {
     clear();
     if (p->files || p->log) {
@@ -400,8 +440,9 @@ void view_show(const struct page *p, int focus) {
      * item is highlighted or a long filename scrolls. */
     int buttons = p->confirm || p->digest;
     int column = p->live_status || p->icon_column;
-    int step = p->count >= 6 ? 34 : p->count == 5 ? 37 : buttons ? 44 : 42;
-    int middle = p->digest ? 251 : (p->detail || long_warning) ? 231 + inset : p->warning ? 208 : 195;
+    int step = p->count == 7 ? 33 : p->count == 6 ? 34 : p->count == 5 ? 37 : buttons ? 44 : 42;
+    int middle = p->count == 7 ? 180 : p->digest ? 251 :
+                 (p->detail || long_warning) ? 231 + inset : p->warning ? 208 : 195;
     int first = middle - (p->count - 1) * step / 2;
     for (int i = 0; i < p->count; ++i) {
         int y = first + i * step;

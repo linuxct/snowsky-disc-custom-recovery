@@ -19,12 +19,22 @@ LATEST = f'https://api.github.com/repos/{REPO}/releases/latest'
 CURL = ['curl', '-fsSL', '--proto', '=https', '--max-time', '300']
 BUILD = Path('.build')
 STOCK = BUILD / 'stock-recovery.squashfs'
+STOCK_KERNEL = BUILD / 'stock-recovery-kernel.bin'
+OTA_SPL = BUILD / 'stock-boot.bin'
 METADATA = BUILD / 'recovery/ota.json'
 
 
 def digest(path):
     with path.open('rb') as f:
         return file_digest(f, 'sha256').hexdigest()
+
+
+def verified_inputs(stock=STOCK):
+    source = json.loads(METADATA.read_text())
+    for path, key in ((stock, 'stock_sha'), (STOCK_KERNEL, 'kernel_sha')):
+        if digest(path) != source[key]:
+            raise ValueError(f'{path.name} no longer matches the verified OTA')
+    return source
 
 
 def select_asset(release):
@@ -81,6 +91,8 @@ def extract(archive, work, tag):
     rec = component_images(rec_dir, recovery)
     if int(rec['rootfs']['img_size']) > 24 << 20:
         raise ValueError('Stock Recovery exceeds safe size')
+    if any(not 64 < int(component['kernel']['img_size']) <= 8 << 20 for component in (main, rec)):
+        raise ValueError('Invalid kernel size')
 
     # The archive's pinned extractor verifies each decrypted chunk, the
     # assembled size and digest, and the SquashFS superblock.
@@ -89,15 +101,20 @@ def extract(archive, work, tag):
     if len(extra) > 1 or (extra and extra[0][1] not in ('uboot', 'u-boot', 'spl')):
         raise ValueError('Ambiguous or unsupported OTA boot images')
     rootfs = decrypt_component(rec_dir, work / 'recovery', recovery)
+    (work / 'recovery' / rec['kernel']['img_name']).replace(work / STOCK_KERNEL.name)
     spl_source = 'verified-factory-profile'
     if extra:
         component, kind, image = extra[0]
         if component == 'main_os':
             decrypt_component(main_dir, work / component, version)
-        verify_spl(work / component / image['img_name'])
+        boot = work / component / image['img_name']
+        verify_spl(boot)
+        boot.replace(work / OTA_SPL.name)
         spl_source = f'ota/{component}/{kind}'
     return rootfs, dict(recovery_version=recovery, stock_sha=rec['rootfs']['img_sha256'].lower(),
-                        kernel_sha=rec['kernel']['img_sha256'].lower(), spl_source=spl_source)
+                        kernel_sha=rec['kernel']['img_sha256'].lower(), spl_source=spl_source,
+                        main_kernel_sha=main['kernel']['img_sha256'].lower(),
+                        main_kernel_size=int(main['kernel']['img_size']))
 
 
 def prepare(release):
@@ -114,8 +131,12 @@ def prepare(release):
             download.replace(archive)
         stock, info = extract(archive, work, tag)
         info.update(tag=tag, url=url, ota_sha=sha)
-        if not STOCK.exists() or digest(STOCK) != info['stock_sha']:
-            stock.replace(STOCK)
+        inputs = [(stock, STOCK, info['stock_sha']), (work / STOCK_KERNEL.name, STOCK_KERNEL, info['kernel_sha'])]
+        if info['spl_source'].startswith('ota/'):
+            inputs.append((work / OTA_SPL.name, OTA_SPL, factory.STOCK_SHA))
+        for src, dst, expected in inputs:
+            if not dst.exists() or digest(dst) != expected:
+                src.replace(dst)
         data = json.dumps(info, sort_keys=True, indent=2) + '\n'
         if not METADATA.exists() or METADATA.read_text() != data:
             metadata = work / 'ota.json'

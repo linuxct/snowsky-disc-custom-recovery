@@ -28,7 +28,8 @@
 #define WRITE_CUSTOM_SPL 0x59414c50u
 
 #if defined(BOOT_RECOVERY) + defined(BOOT_AUTO) + defined(SET_RECOVERY) + defined(CHECK_SPL) + \
-    defined(INSTALL_CUSTOM_SPL) + defined(READ_RECOVERY) + defined(WRITE_RECOVERY) > 1
+    defined(INSTALL_CUSTOM_SPL) + defined(READ_RECOVERY) + defined(WRITE_RECOVERY) + \
+    defined(READ_RESCUE) + defined(WRITE_RESCUE) > 1
 #error "The boot probes and NAND writers must be separate images"
 #endif
 
@@ -38,7 +39,7 @@ enum error { OK, BAD_REQUEST, IO, CHIP, CONFIG, ECC, BAD_BLOCK, LAYOUT,
              RECORD, CHANGED, BUTTON, UNLOCK, ERASE, PROGRAM, VERIFY, RELOCK,
              MARKER, SPACE, PENDING, NOT_LOADED, KEY_CHANGED, MAIN_HASH, RECOVERY_HASH,
              MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE,
-             RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA };
+             RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA, RESCUE_BOOT, RESCUE_MAIN };
 
 struct mailbox {
     u32 magic, nonce, command, expected, expected_id;
@@ -258,25 +259,34 @@ static int auto_boot(const struct chip *chip) {
 #endif
 #endif
 
-#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL)
+#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL) || defined(WRITE_RESCUE)
 #include "boot-block.h"
 #endif
 
-#if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+#if defined(READ_RESCUE) || defined(WRITE_RESCUE)
+#define RESCUE
+#endif
+#if defined(READ_RECOVERY) || defined(WRITE_RECOVERY) || defined(RESCUE)
 #include "recovery-usb.h"
+#endif
+#ifdef RESCUE
+#include "rescue-usb.h"
 #endif
 
 static int inspect(void) {
     nand_init();
     const struct chip *chip = identify();
     if (!chip) return CHIP;
-#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
+#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY) || defined(RESCUE)
     if (chip->id != 0xc892) return CHIP;
 #endif
     nand_set_cache_addr_bytes(chip->cache_addr);
     u32 config, protection;
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
+#ifdef RESCUE
+    if (M->command == RESCUE_CMD) return rescue_io(protection);
+#endif
     int err = check_block(chip, 0);
     if (err) return err;
     err = page_read(chip, 0x5800 / NAND_PAGE);
@@ -373,6 +383,9 @@ void probe(void) {
 #endif
 #if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
     case RECOVERY_CMD:
+#endif
+#ifdef RESCUE
+    case RESCUE_CMD:
 #endif
 #ifdef CHECK_SPL
     case READ_BOOT:

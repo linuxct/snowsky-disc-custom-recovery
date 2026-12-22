@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Stage the raw Recovery filesystem and its embedded Custom SPL patch."""
+"""Stage the matching Recovery kernel, filesystem and embedded Custom SPL patch."""
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-from ota import METADATA, digest
+import branding
+from ota import STOCK_KERNEL, digest, verified_inputs
 from spl import factory
 
 # The exact 204-byte selector verified with the stock SPL on the DISC.
@@ -16,10 +16,16 @@ SELECTOR_SHA = '5ee1a9f0861a69571a3e353f343f7a30f78197d06465b436db5e95c0c836beae
 
 
 def stage(directory, stock):
-    source = json.loads(METADATA.read_text())
-    stock_sha = digest(stock)
-    if stock_sha != source['stock_sha']:
-        raise ValueError('Stock Recovery no longer matches the verified OTA')
+    source = verified_inputs(stock)
+    stock_sha = source['stock_sha']
+    kernel = directory / branding.KERNEL.name
+    original = directory / STOCK_KERNEL.name
+    shutil.copyfile(branding.KERNEL, kernel)
+    shutil.copyfile(STOCK_KERNEL, original)
+    if digest(original) != source['kernel_sha']:
+        raise ValueError('Staged factory kernel does not match the OTA')
+    branding.verify(original.read_bytes(), kernel.read_bytes(), branding.artwork())
+    kernel_sha = digest(kernel)
     selector = factory.SELECTOR.read_bytes()
     if len(selector) != factory.END - factory.START or sha256(selector).hexdigest() != SELECTOR_SHA:
         raise ValueError('Selector differs from the verified Custom SPL patch')
@@ -40,12 +46,15 @@ def stage(directory, stock):
     info.write_text(f'SOURCE_COMMIT={os.environ.get("GITHUB_SHA", "local")}\n'
                     f'FIRMWARE_TAG={source["tag"]}\nRECOVERY_VERSION={source["recovery_version"]}\n'
                     f'OTA_URL={source["url"]}\nOTA_SHA256={source["ota_sha"]}\n'
-                    f'STOCK_RECOVERY_SHA256={stock_sha}\nRECOVERY_KERNEL_SHA256={source["kernel_sha"]}\n'
+                    f'STOCK_RECOVERY_SHA256={stock_sha}\nSTOCK_RECOVERY_SIZE={stock.stat().st_size}\n'
+                    f'RECOVERY_KERNEL_SHA256={source["kernel_sha"]}\nSDCR_KERNEL_SHA256={kernel_sha}\n'
                     f'SPL_SOURCE={source["spl_source"]}\nSTOCK_SPL_SHA256={factory.STOCK_SHA}\n'
                     f'CUSTOM_SPL_SHA256={factory.PATCHED_SHA}\nSELECTOR_SHA256={SELECTOR_SHA}\n'
                     f'SELECTOR_OFFSET={factory.START:#x}\nSELECTOR_SIZE={len(selector)}\n')
     with (directory / 'SHA256SUMS').open('w') as f:
         print(f'{image_sha}  {image.name}', file=f)
+        print(f'{kernel_sha}  {kernel.name}', file=f)
+        print(f'{source["kernel_sha"]}  {original.name}', file=f)
         print(f'{SELECTOR_SHA}  {payload.name}', file=f)
         print(f'{digest(info)}  {info.name}', file=f)
 

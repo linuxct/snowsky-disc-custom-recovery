@@ -29,7 +29,9 @@ READ_BOOT, WRITE_CUSTOM_SPL = 0x3044544d, 0x59414c50
 REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
 READ_ROOT, WRITE_ROOT = 0x52454352, 0x52454357
-STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1}
+READ_RESCUE, WRITE_RESCUE = 0x52534352, 0x52534357
+STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1,
+              READ_RESCUE: 0.12, WRITE_RESCUE: 0.25}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
@@ -51,7 +53,8 @@ ERRORS = ('OK', 'invalid request', 'NAND I/O', 'unsupported or unreadable NAND',
           'insufficient good blocks in mtd1', 'mtd0 ECC not clean',
           'NAND protection already off; power cycle first', 'mtd0 is no longer stock',
           'on-device Custom SPL hash mismatch', 'Recovery ECC not clean',
-          'Recovery changed since backup', 'Recovery transfer SHA-256 mismatch')
+          'Recovery changed since backup', 'Recovery transfer SHA-256 mismatch',
+          'boot changed or not eligible for stock restore', 'MainOS identity mismatch')
 
 
 class Result(NamedTuple):
@@ -155,7 +158,9 @@ class Rom:
         self.load(BASE, MESSAGE.pack(REQUEST, *args, *([0] * 8), b''))
         try:
             self.control(4, ENTRY)
-            time.sleep(STEP_DELAY.get(command, 0.25))
+            # Stock block zero also verifies the entire 2 MiB tail before erase.
+            delay = 2 if command == WRITE_RESCUE and expected == 264 else STEP_DELAY.get(command, 0.25)
+            time.sleep(delay)
             reply = MESSAGE.unpack(self.read(BASE, MESSAGE.size))
         except usb.core.USBError as exc:
             # Linux never returns to the ROM. A missing reply alone cannot
@@ -168,7 +173,7 @@ class Rom:
         r = Result(*reply[5:])
         if r.error:
             why = ERRORS[r.error] if r.error < len(ERRORS) else f'error {r.error}'
-            if command in (READ_ROOT, WRITE_ROOT) and r.error == 28:
+            if command in (READ_ROOT, WRITE_ROOT, READ_RESCUE, WRITE_RESCUE) and r.error == 28:
                 why += f' at page {r.bouncing >> 8} C0={r.bouncing & 255:#04x}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
         if command == WRITE_CUSTOM_SPL and r.erased != 1:
@@ -180,9 +185,9 @@ class Rom:
         choice = RECOVERY if r.held & PLAY else r.flag
         if r.selected != FLAGS[choice].encode().ljust(12, b'\0'):
             raise RuntimeError('PLAY/flag decision mismatch')
-        if command == WRITE_ROOT and r.erased != 1:
-            raise RuntimeError('Missing Recovery erase acknowledgement')
-        if r.erased and command not in (SET, WRITE_CUSTOM_SPL, WRITE_ROOT):
+        if command in (WRITE_ROOT, WRITE_RESCUE) and r.erased != 1:
+            raise RuntimeError('Missing erase acknowledgement')
+        if r.erased and command not in (SET, WRITE_CUSTOM_SPL, WRITE_ROOT, WRITE_RESCUE):
             raise RuntimeError('Unexpected erase indication')
         return r
 

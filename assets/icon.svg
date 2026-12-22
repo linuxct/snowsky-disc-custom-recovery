@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 160 160">
+  <title>SDCR — recovery disc</title>
+  <circle cx="80" cy="80" r="80" fill="#050912"/>
+  <path fill="#43f4b0" d="M38 40 A58 58 0 1 1 22 80 A7 7 0 0 1 36 80 A44 44 0 1 0 48 50
+                            L56 58 Q59 61 54 62 L24 64 Q20 64 21 60 L23 30 Q24 25 27 28 Z"/>
+  <path fill="none" stroke="#21ac84" stroke-linecap="round" stroke-width="4"
+        d="M63 49.4 A35 35 0 0 1 115 80 M98 110 A35 35 0 0 1 45 80"/>
+  <path fill="#ffc04b" d="M71 63 Q67 61 67 66 V94 Q67 99 71 97 L98 82.8 Q102 80 98 77.2 Z"/>
+</svg>

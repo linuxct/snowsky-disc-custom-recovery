@@ -11,7 +11,7 @@ cd "$tmp"
 mkdir -p root/{dev,proc,sys,tmp} dev proc sys/class/gpio work/.build/recovery
 echo 'root=/dev/mtdblock_bbt_ro4 rootfstype=squashfs ro' >proc/cmdline
 touch sys/class/gpio/{export,unexport}
-for pin in 45 46 47; do
+for pin in 45 46 47 159; do
     gpio=sys/class/gpio/gpio$pin
     mkdir "$gpio"
     touch "$gpio/direction"
@@ -52,6 +52,8 @@ if cmp -sn 518400 padding dev/fb0 || cmp -sn 518400 expected dev/fb0; then
 fi
 echo 1 >sys/class/gpio/gpio47/value
 # Kernels that expose brightness may still allow the adjustment.
+# An unavailable POWER pin must not lock the player out of the three main keys.
+rm sys/class/gpio/gpio159/value
 mkdir -p sys/class/backlight/backlight
 touch sys/class/backlight/backlight/brightness
 first_frame

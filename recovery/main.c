@@ -10,6 +10,7 @@
 #include <lvgl/lvgl.h>
 #include "device.h"
 #include "platform.h"
+#include "rtc.h"
 #include "storage.h"
 #include "snapshot.h"
 
@@ -28,6 +29,55 @@ static void tick(void) {
     usleep(10000);
 }
 
+static enum key next_key(void) {
+    tick();
+    enum key key = platform_poll();
+    if (key == NAV_LOST || !platform_ready()) {
+        fputs("Recovery controls unavailable; stopping\n", stderr);
+        eject_card();
+        exit(EXIT_FAILURE);
+    }
+    return key;
+}
+
+void edit_clock(int automatic) {
+    struct rtc_date date;
+    if (!rtc_load(&date) && automatic) return;
+    int field = 0;
+    for (;;) {
+        view_clock(date.value, field, automatic);
+        platform_release();
+        for (;;) {
+            enum key key = next_key();
+            if (view_tapped() == 0) key = NAV_BACK;
+            if (key == NAV_PREV || key == NAV_NEXT) {
+                rtc_adjust(&date, field, key == NAV_PREV ? 1 : -1);
+                view_clock(date.value, field, automatic);
+            } else if (key == NAV_BACK) {
+                if (field) --field;
+                else if (!automatic) return;
+                else {
+                    const struct page skip = {.title = "Clock not set", .warning = "Backup dates may be wrong",
+                        .row = {"Edit clock", "Continue"}, .icon = {CLOCK_ICON, CHECK_ICON}, .count = 2};
+                    if (choose(&skip, 0) == 1) return;
+                }
+                break;
+            } else if (key == NAV_SELECT) {
+                if (field < 5) ++field;
+                else {
+                    const char *err = rtc_save(&date);
+                    if (!err) return;
+                    const struct page failed = {.title = "Clock not set", .error = 1, .message = err,
+                        .warning = "Check backup dates", .row = {"Retry", "Continue"},
+                        .icon = {CLOCK_ICON, CHECK_ICON}, .count = 2};
+                    if (choose(&failed, 0) == 1) return;
+                }
+                break;
+            }
+        }
+    }
+}
+
 int choose(const struct page *page, int focus) {
     char status[64];
     struct page current = *page;
@@ -39,13 +89,7 @@ int choose(const struct page *page, int focus) {
     view_show(&current, focus);
     platform_release();
     for (;;) {
-        tick();
-        enum key key = platform_poll();
-        if (key == NAV_LOST || !platform_ready()) {
-            fputs("Recovery controls unavailable; stopping\n", stderr);
-            eject_card();
-            exit(EXIT_FAILURE);
-        }
+        enum key key = next_key();
         if (page->live_status && milliseconds() - updated > 5000) {
             char next[64];
             status_line(next);

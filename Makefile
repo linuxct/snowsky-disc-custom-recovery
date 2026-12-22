@@ -60,10 +60,21 @@ $(RECOVERY_USB): spl/recovery-usb.h
 $(SPL_DIR)/read-recovery.bin: SPL_VARIANT := -DREAD_RECOVERY
 $(SPL_DIR)/write-recovery.bin: SPL_VARIANT := -DWRITE_RECOVERY
 $(SPL_DIR)/write-recovery.bin: $(SPL_HASH)
-$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+
+.PHONY: rescue-probes rescue-test
+RESCUE_USB := $(addprefix $(SPL_DIR)/,rescue-read.bin rescue-write.bin)
+$(RESCUE_USB): spl/recovery-usb.h spl/rescue-usb.h
+$(SPL_DIR)/rescue-read.bin: SPL_VARIANT := -DREAD_RESCUE
+$(SPL_DIR)/rescue-write.bin: SPL_VARIANT := -DWRITE_RESCUE
+$(SPL_DIR)/rescue-write.bin: spl/boot-block.h $(SPL_HASH)
+rescue-probes: $(RESCUE_USB)
+rescue-test: rescue-probes
+	$(SPL_PYTHON) tests/test_rescue.py
+
+$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
-	if [[ '$(@F)' != set-recovery.bin && '$(@F)' != install-custom-spl.bin && '$(@F)' != write-recovery.bin ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
+	if [[ ! '$(@F)' =~ ^(set-recovery|install-custom-spl|write-recovery|rescue-write)\.bin$$ ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
 

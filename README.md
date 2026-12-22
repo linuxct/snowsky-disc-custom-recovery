@@ -1,0 +1,57 @@
+<p align="center">
+  <img src="assets/icon.svg" width="132" alt="SDCR recovery disc"><br>
+  <img src="assets/logo.svg" width="180" alt="SDCR">
+</p>
+<h1 align="center">Snowsky Disc Custom Recovery</h1>
+
+Install firmware and make or restore backups on the SNOWSKY DISC, even when MainOS won't start.
+
+[Installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) · [Releases](https://github.com/linuxct/snowsky-disc-custom-recovery/releases) · [Emergency rescue](#emergency-rescue)
+
+## Install and open SDCR
+
+1. Charge the player, then extract **`disc-custom-firmware-installer-sdcr.zip`** to the SD card root. Use the [installer builds](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/actions) if it's not in a release yet.
+2. In FiiO MainOS, open **CFW Installer → Install SDCR**. This replaces the Recovery filesystem and kernel, not MainOS. The only change inside Linux is the startup image.
+3. Choose **Reboot to recovery**. Use **VOL+ / VOL−** to move and **PLAY** to select.
+
+**Optional:** Choose **Install Custom SPL** to open SDCR by holding **PLAY** during a cold boot. Leave PLAY released for MainOS. This changes the bootloader. **Losing power during this write can prevent startup.** Never flash `custom-spl-patch.bin` directly.
+
+## Firmware and backups
+
+- **Install** selects a trusted MainOS `.squashfs`. If you already chose firmware in the applet, SDCR starts that install automatically. If it stops, choose **Retry**, **Choose image** or **Restore**.
+- **Backup / Restore** covers MainOS, Recovery, SPL and userdata. Keep each file in `backup/<partition>/` with its `.sha256.txt` companion. Userdata is **not encrypted**. Only recognized SPL images are accepted.
+- **Advanced → Set device RTC** sets the clock used for backup names. If the year is before 2025, setup opens automatically. Enter the date and time in **UTC**. **VOL+ / VOL−** change a value, **PLAY** advances or saves, and a short **POWER** press goes back.
+
+## Emergency rescue
+
+Use a computer if the DISC won't boot after a bootloader or Recovery write. **This restores the factory SPL, Recovery kernel and Recovery filesystem only.** It does not repair MainOS, erase userdata or clear a pending update.
+
+> Experimental. USB rescue is limited to the supported DISC layout and C892 NAND. Unknown boot images, bad blocks or an unverified device stop the restore. Don't bypass these checks.
+
+1. Download **`sdcr-rescue.zip`** and **`sdcr-rescue.zip.sha256`** from the [same release](https://github.com/linuxct/snowsky-disc-custom-recovery/releases). Compare the ZIP's SHA-256 with the published checksum. Extract the **whole** ZIP, including `.build`, to a new folder.
+2. **Remove the SD card.** Power off, hold **VOL−**, connect a USB data cable to the computer, then release VOL−. The screen stays dark in mask ROM. Disconnect other DISC players.
+3. With Python 3.9+ installed, open a terminal in the extracted folder. Run the commands for your system. The first run without options inspects the player **without writing**.
+
+**macOS / Linux**
+
+```sh
+python3 -m venv ../sdcr-env
+. ../sdcr-env/bin/activate
+python3 -m pip install pyusb==1.3.1 libusb-package
+sh rescue.sh
+```
+
+**Windows (Command Prompt)** — Use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the mask-ROM device **`A108:EAEF`** only.
+
+```bat
+py -3 -m venv ..\sdcr-env
+call ..\sdcr-env\Scripts\activate.bat
+python -m pip install pyusb==1.3.1 libusb-package
+rescue.cmd
+```
+
+**Restore:** If inspection passes and repairs are needed, power off and enter mask ROM again. Run **`sh rescue.sh --restore`** or **`rescue.cmd --restore`**. Type `RESTORE DISC` and hold **PLAY** when prompted. Release and hold again if asked to restore the SPL.
+
+Keep USB connected until all three images verify. Power off, then start with the SD card still removed. If verification fails, **stop** and save the terminal output. If Recovery was pending, FiiO's updater may still start.
+
+[AGPL-3.0](LICENSE) · USB rescue uses [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). FiiO firmware is separate from the project license.

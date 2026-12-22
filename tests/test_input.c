@@ -63,6 +63,66 @@ static void gpio_edges(void) {
     assert(edge(&g, -1, 551, false) == NAV_LOST);
 }
 
+/* Only a failed, previously claimed optional input is unexported below. */
+int gpio_write(const char *path, const char *pin) {
+    assert(!strcmp(path, GPIO "unexport") && !strcmp(pin, "159"));
+    return 0;
+}
+
+static void power_gpio(void) {
+    enum { UP = 1, PLAY = 4, POWER = 8 };
+    struct gate g = {.armed = true};
+    assert(edge(&g, POWER, 0, false) == NAV_NONE);
+    assert(edge(&g, 0, 10, false) == NAV_NONE); /* bounce */
+    assert(edge(&g, POWER, 20, false) == NAV_NONE);
+    assert(edge(&g, POWER, 80, false) == NAV_NONE);
+    assert(edge(&g, 0, 140, false) == NAV_BACK);
+    assert(edge(&g, POWER, 145, false) == NAV_NONE);
+    assert(edge(&g, 0, 190, false) == NAV_NONE);
+    assert(edge(&g, 0, 250, false) == NAV_NONE);
+    assert(edge(&g, POWER, 300, false) == NAV_NONE);
+    assert(edge(&g, POWER, 1000, false) == NAV_NONE);
+    assert(edge(&g, 0, 3000, false) == NAV_NONE);
+    assert(edge(&g, 0, 3100, false) == NAV_NONE);
+    assert(edge(&g, POWER, 3200, false) == NAV_NONE);
+    assert(edge(&g, POWER | PLAY, 3250, false) == NAV_NONE);
+    assert(edge(&g, POWER, 3300, false) == NAV_NONE);
+    assert(edge(&g, 0, 3400, false) == NAV_NONE);
+    assert(edge(&g, 0, 3500, false) == NAV_NONE);
+    assert(edge(&g, UP, 3550, false) == NAV_NONE);
+    assert(edge(&g, UP, 3600, false) == NAV_PREV);
+    assert(edge(&g, POWER, 3650, false) == NAV_NONE);
+    assert(edge(&g, 0, 3750, false) == NAV_NONE);
+
+    FILE *nav = tmpfile(), *power = tmpfile();
+    assert(nav && power);
+    assert(pwrite(fileno(nav), "1", 1, 0) == 1);
+    for (int i = 0; i < POWER_BUTTON; ++i) buttons[i].fd = fileno(nav);
+    assert(!read_buttons()); /* no optional pin */
+    buttons[POWER_BUTTON].fd = dup(fileno(power));
+    assert(buttons[POWER_BUTTON].fd >= 0);
+    assert(pwrite(fileno(power), "0", 1, 0) == 1);
+    assert(!read_buttons()); /* low at startup */
+    assert(pwrite(fileno(power), "1", 1, 0) == 1);
+    assert(!read_buttons());
+    g = (struct gate){.armed = true};
+    assert(pwrite(fileno(power), "0", 1, 0) == 1);
+    assert(edge(&g, read_buttons(), 0, false) == NAV_NONE);
+    assert(pwrite(fileno(power), "1", 1, 0) == 1);
+    assert(edge(&g, read_buttons(), 100, false) == NAV_BACK);
+    assert(edge(&g, read_buttons(), 200, false) == NAV_NONE);
+    assert(pwrite(fileno(power), "0", 1, 0) == 1);
+    assert(edge(&g, read_buttons(), 300, false) == NAV_NONE);
+    assert(!ftruncate(fileno(power), 0));
+    assert(edge(&g, read_buttons(), 400, false) == NAV_NONE);
+    assert(!read_buttons());
+    assert(!fclose(power));
+    assert(!ftruncate(fileno(nav), 0));
+    assert(read_buttons() < 0); /* required keys remain fail-closed */
+    assert(!fclose(nav));
+    for (int i = 0; i < POWER_BUTTON; ++i) buttons[i].fd = -1;
+}
+
 static void key_events(void) {
     struct input_event tap[] = {
         { .type = EV_KEY, .code = 250, .value = 1 },
@@ -186,6 +246,37 @@ static void event_stream(void) {
     keys = -1;
 }
 
+static void power_events(void) {
+    int pipefd[2];
+    assert(!pipe(pipefd) && !fcntl(pipefd[0], F_SETFL, O_NONBLOCK));
+    keys = pipefd[0];
+    struct input_event tap[] = {
+        {.type = EV_KEY, .code = 265, .value = 1},
+        {.type = EV_KEY, .code = 265, .value = 0},
+    };
+    struct gate g = {.armed = true};
+    assert(write(pipefd[1], tap, sizeof tap) == sizeof tap);
+    assert(edge(&g, read_keys(g.armed), 0, true) == NAV_BACK);
+    assert(edge(&g, event_mask(tap, 2), 500, true) == NAV_NONE);
+    tap[0].value = 2;
+    assert(event_mask(tap, 1) == BLOCKED);
+    tap[0].value = 1;
+    tap[0].code = 264;
+    assert(event_mask(tap, 1) == BLOCKED);
+    tap[0].code = 265;
+    unsigned chord[] = {250, 262, 263};
+    for (unsigned i = 0; i < sizeof chord / sizeof *chord; ++i) {
+        unsigned code = chord[i];
+        held[code / 8] = 1 << (code % 8);
+        assert(write(pipefd[1], tap, sizeof tap) == sizeof tap);
+        g = (struct gate){.armed = true};
+        assert(edge(&g, read_keys(g.armed), 0, true) == NAV_NONE);
+        held[code / 8] = 0;
+    }
+    assert(!close(pipefd[1]) && !close(keys));
+    keys = -1;
+}
+
 static void frame_bounds(void) {
     struct fb_var_screeninfo v = {
         .xres = 360, .yres = 360, .xres_virtual = 368, .yres_virtual = 720,
@@ -219,7 +310,9 @@ static void frame_bounds(void) {
 
 int main(void) {
     gpio_edges();
+    power_gpio();
     key_events();
+    power_events();
     held_navigation();
     event_stream();
     frame_bounds();

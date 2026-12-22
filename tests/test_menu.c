@@ -29,6 +29,20 @@ static enum operation fail_op;
 static const char *failure;
 static const char *expected_path;
 static jmp_buf end;
+static int clock_invalid, clock_failed, clock_writes;
+static struct rtc_date last_clock;
+
+int __wrap_rtc_load(struct rtc_date *date) {
+    *date = (struct rtc_date){{2026, 12, 22, 9, 54, 0}};
+    return clock_invalid;
+}
+
+const char *__wrap_rtc_save(const struct rtc_date *date) {
+    ++clock_writes;
+    if (clock_failed) return "Cannot verify RTC";
+    last_clock = *date;
+    return NULL;
+}
 
 static void snapshot(void) {
     assert(platform_ready() && !await_frame);
@@ -105,6 +119,7 @@ static enum key scripted_poll(void) {
     case 'u': return NAV_PREV;
     case 'd': return NAV_NEXT;
     case 'p': return NAV_SELECT;
+    case 'b': return NAV_BACK;
     case '+': return hold(1);
     case '-': return hold(2);
     case '*': return hold(4);
@@ -112,7 +127,7 @@ static enum key scripted_poll(void) {
         shot("home");
         /* Icons alone aren't enough: every menu row needs distinct text
          * between the left glyph and the right edge of the selection. */
-        for (int i = 0; i < ROWS; ++i) {
+        for (int i = 0; i < 6; ++i) {
             unsigned ink = 0;
             for (int y = 101 + i * 34; y < 120 + i * 34; ++y)
                 for (int x = 89; x < 272; ++x)
@@ -313,6 +328,19 @@ static void review_menus(void) {
     screen("advanced-mount", NO_REQUEST, "uupd");
     screen("advanced-eject", NO_REQUEST, "uupdd");
     screen("advanced-restore", NO_REQUEST, "uupddd");
+    screen("advanced-clock", NO_REQUEST, "uupuuu");
+    screen("clock-manual", NO_REQUEST, "uupuuup");
+    clock_invalid = 1;
+    screen("clock-year", NO_REQUEST, "");
+    screen("clock-month", NO_REQUEST, "p");
+    screen("clock-day", NO_REQUEST, "pp");
+    screen("clock-hour", NO_REQUEST, "ppp");
+    screen("clock-minute", NO_REQUEST, "pppp");
+    screen("clock-second", NO_REQUEST, "ppppp");
+    screen("clock-skip", NO_REQUEST, "b");
+    clock_failed = 1;
+    screen("clock-failed", NO_REQUEST, "pppppp");
+    clock_failed = clock_invalid = 0;
     screen("advanced-about", NO_REQUEST, "uupuu");
     screen("advanced-back", NO_REQUEST, "uupu");
     screen("about", NO_REQUEST, "uupuup");
@@ -425,6 +453,25 @@ int main(int argc, char **argv) {
     assert(!platform_open() && !view_init() && !platform_open_controls());
     sequence = "X";
     if (!setjmp(end)) recovery_menu("Userdata not mounted");
+    /* A pending auto-install cannot start under a bad RTC until the user
+     * sets or explicitly skips the clock. POWER crosses back from hour to day. */
+    clock_invalid = 1;
+    drive(READY, "ppppp");
+    assert(!writes && !rebooted && !clock_writes);
+    drive(READY, "updpupbdpupdpdp");
+    assert(clock_writes == 1 && writes == 1 && rebooted);
+    assert(!memcmp(last_clock.value, (int[]){2027, 11, 22, 10, 53, 59}, sizeof last_clock.value));
+    clock_failed = 1;
+    drive(READY, "pppppp");
+    assert(clock_writes == 2 && !writes && !rebooted);
+    clock_failed = 0;
+    drive(READY, "bdp");
+    assert(clock_writes == 2 && writes == 1 && rebooted);
+    clock_invalid = 0;
+    drive(NO_REQUEST, "uupuuu[pupbb]");
+    assert(clock_writes == 2 && !writes);
+    drive(NO_REQUEST, "uupuuu[ppppppp]");
+    assert(clock_writes == 3 && !writes);
     drive(NO_REQUEST, "HTppITp");
     assert(reviewed == 1 && !writes && !rebooted); /* Cancel by default */
     missing_folders = 2;

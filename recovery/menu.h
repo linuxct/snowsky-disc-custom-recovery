@@ -4,11 +4,11 @@
 
 #include "actions.h"
 
-#define ROWS 6
+#define ROWS 7
 enum row_icon {
     NO_ICON, BACK_ICON, CANCEL_ICON, CHECK_ICON, BACKUP_ICON,
     INSTALL_ICON, RESTORE_ICON, SPL_ICON, ADVANCED_ICON, RESTART_ICON, REBOOT_ICON,
-    LOG_ICON, SD_CARD_ICON, EJECT_ICON, INFO_ICON, ROW_ICON_COUNT
+    LOG_ICON, SD_CARD_ICON, EJECT_ICON, INFO_ICON, CLOCK_ICON, ROW_ICON_COUNT
 };
 
 struct page {
@@ -36,6 +36,8 @@ struct job {
 };
 
 /* The menu owns strings and results until each call returns. */
+void edit_clock(int automatic);
+void view_clock(const int values[6], int field, int automatic);
 int choose(const struct page *page, int focus);
 const char *perform(struct job *job, const char *title);
 const char *restart(const char *title, int recovery);

@@ -5,6 +5,8 @@ ENG := .build/engine
 SDK := .build/fiio-sdk/third_party
 DRIVERS := $(SDK)/lv_drivers
 STOCK ?= .build/stock-recovery.squashfs
+STOCK_KERNEL := .build/stock-recovery-kernel.bin
+RECOVERY_KERNEL := recovery/recovery-kernel.bin
 OTA_INFO := $(R)/ota.json
 OTA_PYTHON := PYTHONPATH=.build/firmware-archive/scripts python3
 RECOVERY := recovery/recovery-rootfs.squashfs
@@ -17,7 +19,7 @@ RLIBS := $(R)/liblvgl.a $(R)/ft/libfreetype.a
 RLINK := -pthread -Wl,--gc-sections,-rpath-link,$(R)/runtime/lib -L$(R)/runtime/usr/lib -l:libcrypto.so.1.1 -lm -ldl
 ENGINE_SRC := $(ENG)/gpio.c $(ENG)/squash.c
 RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recovery/actions.c recovery/boot.c recovery/platform.c \
-        recovery/recovery_image.c recovery/userdata.c recovery/backup.c
+        recovery/recovery_image.c recovery/userdata.c recovery/backup.c recovery/rtc.c
 LZO := .build/lzo-2.10
 INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
 LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
@@ -25,7 +27,7 @@ RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h recovery/recovery.mk
 HOSTCC ?= cc
 
 .PHONY: recovery recovery-test
-recovery: $(RECOVERY) $(R)/disc-install-recovery
+recovery: $(RECOVERY) $(RECOVERY_KERNEL) $(R)/disc-install-recovery
 
 $(R)/inputs: recovery/inputs.sh
 	bash $<
@@ -34,9 +36,16 @@ $(R)/inputs: recovery/inputs.sh
 # Resolve once per build, including incremental releases. The verified ZIP
 # is cached; unchanged outputs keep their timestamps.
 .PHONY: refresh-ota
-$(OTA_INFO) .build/stock-recovery.squashfs &: refresh-ota ota.py $(SPL_DIR)/custom-spl-patch.bin | $(R)/inputs
+$(OTA_INFO) .build/stock-recovery.squashfs $(STOCK_KERNEL) &: refresh-ota ota.py $(SPL_DIR)/custom-spl-patch.bin | $(R)/inputs
 	$(OTA_PYTHON) ota.py
 	if [[ "$(STOCK)" != .build/stock-recovery.squashfs ]]; then cmp "$(STOCK)" .build/stock-recovery.squashfs; fi
+
+$(RECOVERY_KERNEL): $(STOCK_KERNEL) $(OTA_INFO) branding.py assets/icon.svg assets/logo.svg
+	$(OTA_PYTHON) branding.py
+
+.PHONY: kernel-test
+kernel-test: $(RECOVERY_KERNEL)
+	$(OTA_PYTHON) -m unittest discover -s tests -p test_kernel.py -v
 
 $(R)/custom-spl.h: $(SPL_DIR)/custom-spl-patch.bin spl/factory.py recovery/selector.py
 	mkdir -p $(@D)
@@ -92,11 +101,14 @@ $(R)/package.h: $(RECOVERY) $(STOCK)
 $(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h recovery/backup.c recovery/backup.h recovery/card.h $(R)/package.h $(R)/inputs recovery/recovery.mk
 	$(CC) $(ABI) $(RFLAGS) -s $< recovery/backup.c $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
 
-HOST_TESTS := $(addprefix $(R)/test_,input backup actions storage linux_spl slot nand power image linuxrc recovery_image userdata)
+HOST_TESTS := $(addprefix $(R)/test_,input rtc backup actions storage linux_spl slot nand power image linuxrc recovery_image userdata)
 HOSTLINK := -Wl,--gc-sections -lcrypto
 
 $(R)/test_input: tests/test_input.c recovery/platform.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(UIFLAGS) $< $(HOSTLINK) -o $@
+
+$(R)/test_rtc: tests/test_rtc.c recovery/rtc.c recovery/rtc.h recovery/recovery.mk | $(R)/inputs
+	$(HOSTCC) $(RFLAGS) $< $(HOSTLINK) -o $@
 
 $(R)/test_linuxrc: tests/test_linuxrc.c recovery/linuxrc.c recovery/recovery.mk | $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $< $(HOSTLINK) -o $@
@@ -126,9 +138,9 @@ $(R)/test_nand: $(R)/inputs
 $(R)/test_power $(R)/test_image: $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $(ENG)/tests/$(@F).c $(HOSTLINK) -o $@
 
-$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c recovery/platform.c recovery/backup.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
-	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep \
-		$< recovery/menu.c recovery/view.c recovery/backup.c $(ENG)/squash.c $(ENG)/gpio.c $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
+$(R)/test_menu: tests/test_menu.c recovery/main.c recovery/menu.c recovery/view.c recovery/platform.c recovery/backup.c recovery/rtc.c $(RHEAD) $(RLIBS) $(R)/runtime/.ready $(R)/evdev.o
+	$(CC) $(ABI) $(RFLAGS) $(UIFLAGS) -s -Wl,--wrap=system,--wrap=reboot,--wrap=sync,--wrap=sleep,--wrap=rtc_load,--wrap=rtc_save \
+		$< recovery/menu.c recovery/view.c recovery/backup.c recovery/rtc.c $(ENG)/squash.c $(ENG)/gpio.c $(R)/evdev.o $(RLIBS) $(RLINK) -o $@
 
 $(R)/test_fb.so: tests/test_fb.c recovery/recovery.mk
 	mkdir -p $(@D)
@@ -171,10 +183,13 @@ recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-r
 	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
 	bash tests/test_mount_ubifs.sh
 
-# Build from public inputs only. No user boot dumps, flash tools or test
-# binaries belong in the download. The Recovery image embeds the same selector.
+.PHONY: rescue-kit
+rescue-kit: rescue-probes $(OTA_INFO) $(STOCK_KERNEL) $(STOCK)
+	$(OTA_PYTHON) pack_rescue.py "$(SPL_REV)"
+
+# These files use public inputs only. The rescue ZIP is staged separately.
 .PHONY: release
-release: recovery-test spl-test recovery-usb-test
+release: recovery-test kernel-test spl-test recovery-usb-test rescue-test
 	$(OTA_PYTHON) -m unittest discover -s tests -p test_ota.py -v
 	readelf -h $(R)/recovery-ui | grep -F 'little endian'
 	readelf -h $(R)/recovery-ui | grep -F 'nan2008, o32, mips32r2'

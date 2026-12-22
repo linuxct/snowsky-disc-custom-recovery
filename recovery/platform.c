@@ -76,8 +76,10 @@ static void read_touch(lv_indev_drv_t *drv, lv_indev_data_t *data) {
     if (!ready || await_frame) lv_indev_wait_release(touch);
 }
 
-/* DISC GPB13/14/15, active low. Never repurpose pins owned by a driver. */
+/* DISC PB13/14/15 and optional PE31, active low. */
 #define GPIO "/sys/class/gpio/"
+enum { POWER_BUTTON = 3, POWER_MASK = 1 << POWER_BUTTON };
+static bool power_idle;
 static struct {
     const char *pin;
     int code;
@@ -87,14 +89,18 @@ static struct {
     { "45", 251, NAV_PREV, -1 },
     { "46", 252, NAV_NEXT, -1 },
     { "47", 250, NAV_SELECT, -1 },
+    [POWER_BUTTON] = { "159", 265, NAV_BACK, -1 },
 };
 enum { BUTTONS = sizeof buttons / sizeof *buttons, BLOCKED = 1 << BUTTONS };
 
-static int open_button(const char *pin) {
+static int open_button(int i) {
+    const char *pin = buttons[i].pin;
+    /* Never take over an already claimed pin. Only sample PE31 as-is;
+     * unlike the navigation keys, do not set its direction or polarity. */
     if (gpio_write(GPIO "export", pin)) return -1;
     char path[64];
     snprintf(path, sizeof path, GPIO "gpio%s/direction", pin);
-    if (!gpio_write(path, "in")) {
+    if (i == POWER_BUTTON || !gpio_write(path, "in")) {
         snprintf(path, sizeof path, GPIO "gpio%s/value", pin);
         int fd = open(path, O_RDONLY | O_CLOEXEC);
         if (fd >= 0) return fd;
@@ -103,18 +109,35 @@ static int open_button(const char *pin) {
     return -1;
 }
 
+static void close_button(int i) {
+    if (buttons[i].fd < 0) return;
+    close(buttons[i].fd);
+    buttons[i].fd = -1;
+    gpio_write(GPIO "unexport", buttons[i].pin);
+}
+
 static int read_buttons(void) {
     int mask = 0;
     for (int i = 0; i < BUTTONS; ++i) {
+        if (i == POWER_BUTTON && buttons[i].fd < 0) continue;
         char level;
-        if (pread(buttons[i].fd, &level, 1, 0) != 1 || (level != '0' && level != '1')) return -1;
+        if (pread(buttons[i].fd, &level, 1, 0) != 1 || (level != '0' && level != '1')) {
+            if (i != POWER_BUTTON) return -1;
+            close_button(i);
+            return BLOCKED; /* loss during a press is not a release */
+        }
+        /* A boot hold or a line stuck low must not disable the other keys. */
+        if (i == POWER_BUTTON && !power_idle) {
+            power_idle = level == '1';
+            continue;
+        }
         if (level == '0') mask |= 1 << i;
     }
     return mask;
 }
 
-/* MainOS reports a short press on release, but has distinct key-down
- * codes for held volume buttons. No PLAY gesture is a selection. */
+/* x2000_key reports a short press on release. Only volume accepts held
+ * codes; long POWER (264) and PLAY gestures must never navigate. */
 static int button_mask(unsigned code) {
     if (code == 263) code = 251;
     if (code == 262) code = 252;
@@ -156,15 +179,20 @@ static int read_keys(bool armed) {
     struct input_event events[32];
     ssize_t n = read(keys, events, sizeof events);
     if (n == (ssize_t)sizeof events) return BLOCKED; /* backlog: drain before rearming */
-    if (n > 0 && n % sizeof *events == 0) {
-        int mask = event_mask(events, n / sizeof *events);
-        if (mask) return mask;
-    } else if (n < 0 && errno == EINTR) return BLOCKED;
+    int mask = 0;
+    if (n > 0 && n % sizeof *events == 0) mask = event_mask(events, n / sizeof *events);
+    else if (n < 0 && errno == EINTR) return BLOCKED;
     else if (n >= 0 || errno != EAGAIN) return -1;
-    if (armed) return 0;
-    /* An empty queue isn't proof of release, especially at cold boot. */
+    if (mask != POWER_MASK && (mask || armed)) return mask;
+    /* An empty queue isn't proof of release, especially at cold boot.
+     * Also reject a short POWER event while another key is still down. */
     unsigned char down[KEY_MAX / 8 + 1] = {0};
     if (ioctl(keys, EVIOCGKEY(sizeof down), down) < 0) return -1;
+    if (mask == POWER_MASK) {
+        unsigned code = buttons[POWER_BUTTON].code;
+        down[code / 8] &= ~(1 << (code % 8));
+        return held_mask(down) ? BLOCKED : POWER_MASK;
+    }
     return held_mask(down);
 }
 
@@ -174,11 +202,18 @@ static struct gate gate;
 static enum key edge(struct gate *g, int sample, uint32_t now, bool event) {
     if (sample < 0) return NAV_LOST;
     if (sample != g->sample) {
-        if ((sample & (sample - 1)) || (sample && g->sample)) g->armed = false; /* chord or rollover */
+        /* GPIO has no short-press event. Decide only on release, before
+         * resetting the timer, and never turn a held POWER into Back. */
+        uint32_t held = now - g->since;
+        bool power = !event && g->sample == POWER_MASK && held >= PRESS_MS;
+        bool back = power && !sample && g->armed && held < HOLD_MS;
+        if (power || (sample & (sample - 1)) || (sample && g->sample)) g->armed = false;
         g->sample = sample;
         g->since = now;
         g->repeat_ms = 0;
+        if (back) return NAV_BACK;
     }
+    if (!event && sample == POWER_MASK) return NAV_NONE;
     uint32_t elapsed = now - g->since;
     if (!sample) {
         if (elapsed >= RELEASE_MS) g->armed = true;
@@ -264,9 +299,13 @@ int platform_open_controls(void) {
     open_inputs();
     if (keys < 0) {
         for (int i = 0; i < BUTTONS; ++i) {
-            buttons[i].fd = open_button(buttons[i].pin);
-            if (buttons[i].fd < 0) return -1;
+#ifdef SDCR_BUILD
+            if (i == POWER_BUTTON) continue; /* MainOS installer applet */
+#endif
+            buttons[i].fd = open_button(i);
+            if (buttons[i].fd < 0 && i != POWER_BUTTON) return -1;
         }
+        power_idle = false;
     }
     /* Fail closed before even an automatic install, but leave the display
      * available so a missing key isn't mistaken for a stuck boot logo. */
@@ -305,12 +344,7 @@ void platform_close(void) {
     evdev_close();
     if (keys >= 0) close(keys);
     keys = -1;
-    for (int i = 0; i < BUTTONS; ++i) {
-        if (buttons[i].fd < 0) continue;
-        close(buttons[i].fd);
-        buttons[i].fd = -1;
-        gpio_write(GPIO "unexport", buttons[i].pin);
-    }
+    for (int i = 0; i < BUTTONS; ++i) close_button(i);
     if (display) lv_disp_remove(display);
     display = NULL;
     if (memory != MAP_FAILED) munmap(memory, fixed.smem_len);

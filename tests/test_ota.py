@@ -9,7 +9,7 @@ import zipfile
 
 from fiio_extract_rootfs import OTA_KEY
 from check_snowsky_ota import OtaCheckError
-from ota import REPO, extract, select_asset
+from ota import REPO, STOCK_KERNEL, extract, select_asset
 
 
 def asset(name):
@@ -56,7 +56,7 @@ class Components(unittest.TestCase):
 
     def unpack(self, *, extra=None, corrupt=False, configured=29):
         archive = self.work / 'ota.zip'
-        images = {'kernel': b'kernel bytes', 'rootfs': self.image}
+        images = {'kernel': b'recovery' * 128, 'rootfs': self.image}
         if extra:
             images.update(extra)
         with zipfile.ZipFile(archive, 'w') as z:
@@ -67,6 +67,8 @@ class Components(unittest.TestCase):
                 for kind, data in images.items():
                     if component == 'main_os' and kind not in ('kernel', 'rootfs'):
                         continue
+                    if component == 'main_os' and kind == 'kernel':
+                        data = b'main' * 128
                     sha = sha256(data).hexdigest()
                     manifest += (f'\nimg_type={kind}\nimg_name={kind}.bin\nimg_size={len(data)}\n'
                                  f'img_sha256={sha}\n')
@@ -81,6 +83,10 @@ class Components(unittest.TestCase):
         image, info = self.unpack()
         self.assertEqual(image.read_bytes(), self.image)
         self.assertEqual(info['stock_sha'], sha256(self.image).hexdigest())
+        self.assertEqual((self.work / STOCK_KERNEL.name).read_bytes(), b'recovery' * 128)
+        self.assertEqual(info['kernel_sha'], sha256(b'recovery' * 128).hexdigest())
+        self.assertEqual(info['main_kernel_sha'], sha256(b'main' * 128).hexdigest())
+        self.assertEqual(info['main_kernel_size'], 512)
         self.assertEqual(info['recovery_version'], 29)
         self.assertEqual(info['spl_source'], 'verified-factory-profile')
 

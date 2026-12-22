@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Included only by the two physical mtd0 probes. One qualified DISC chip,
- * no relocation, no bad-block skipping, no host-supplied data or offsets. */
+/* Physical mtd0 operations on one qualified DISC chip. No relocation,
+ * bad-block skipping or host-supplied offsets. */
 #define BOOT_DATA ((u32 *)0xa0400000u)
 #define BOOT_BLOCKS 16u
 #define WORDS_PER_PAGE (NAND_PAGE / 4)
@@ -22,7 +22,7 @@ static int read_boot(u32 *dst, u32 blocks) {
     return OK;
 }
 
-#ifdef INSTALL_CUSTOM_SPL
+#if defined(INSTALL_CUSTOM_SPL) || defined(WRITE_RESCUE)
 #include "sha256.h"
 
 /* The on-device gate is independent of the host's whole-mtd0 SHA-256.
@@ -33,6 +33,9 @@ static const u8 stock_block[32] =
 static const u8 custom_block[32] =
     "\x93\x2d\x67\x12\x98\x7c\x73\x6e\xaf\x49\xde\xc0\x96\x78\x5c\xf8"
     "\xbb\xde\x13\x8b\xbf\x99\x66\x8c\xb4\xec\x6a\xa4\x49\xd9\x12\x37";
+#endif
+
+#ifdef INSTALL_CUSTOM_SPL
 extern const u8 selector[0xcc]; /* custom-spl-patch.S, never the USB diagnostic */
 
 static int block_matches(const u32 *data, const u8 *expected) {

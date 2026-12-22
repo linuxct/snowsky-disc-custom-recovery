@@ -239,11 +239,16 @@ static void change_boot(int recovery) {
 }
 
 static void advanced(void) {
-    const struct page p = {.title = "Advanced", .icon_column = 1, .count = 6,
-        .row = {"View log", "Mount SD", "Eject SD", "Restore stock SPL", "About", "Back"},
-        .icon = {LOG_ICON, SD_CARD_ICON, EJECT_ICON, RESTORE_ICON, INFO_ICON, BACK_ICON}};
+    const struct page p = {.title = "Advanced", .icon_column = 1, .count = 7,
+        .row = {"View log", "Mount SD", "Eject SD", "Restore stock SPL", "Set device RTC", "About", "Back"},
+        .icon = {LOG_ICON, SD_CARD_ICON, EJECT_ICON, RESTORE_ICON, CLOCK_ICON, INFO_ICON, BACK_ICON}};
     int item = choose(&p, 0);
-    while (item == 4) {
+    while (item == 4 || item == 5) {
+        if (item == 4) {
+            edit_clock(0);
+            item = choose(&p, item);
+            continue;
+        }
         const struct page about = {
             .title = "About SDCR", .message = "Snowsky Disc Custom Recovery",
             .detail = "Install firmware, back up or\nrestore MainOS, and manage\nthe bootloader.",
@@ -314,6 +319,8 @@ void recovery_menu(const char *lock_error) {
         choose(&locked, 0);
         return;
     }
+    /* READY can create a backup without opening the main menu. */
+    edit_clock(1);
     enum install_state state = userdata_interrupted() ? NO_REQUEST : install_state();
     const char *error = state == CHECKING ? "Image check interrupted" : "Install interrupted";
     if (state == READY) error = flash(&(struct job){.op = AUTO});

@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""DISC stock rescue. Default: inspect in mask ROM without writing NAND. Remove the SD first."""
+import argparse
+import ast
+from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+import re
+import stat
+import struct
+import sys
+import time
+from zlib import crc32
+
+ROOT = Path(__file__).resolve().parent
+CHIP = 0xc892
+BLOCK, PAGE, BATCH = 128 << 10, 2048, 8
+KERNEL_BLOCKS, ROOT_BLOCKS, BOOT_BLOCKS = 64, 200, 16
+BOOT = KERNEL_BLOCKS + ROOT_BLOCKS
+MAIN = BOOT + BOOT_BLOCKS
+READBACK, INCOMING = 0xa0400000, 0xa0600000
+DDR = 'disc_spl_lpddr3.bin'
+DDR_SHA = '907f4c924d5d5a733e532cd07efec58f24baa566f104ab058f59686808579fb9'
+READER, WRITER = (f'.build/spl/rescue-{mode}.bin' for mode in ('read', 'write'))
+REQUIRED = {'rescue.py', 'rescue.sh', 'rescue.cmd', 'stock_hashes.py', 'stock-boot.bin',
+            'stock-recovery-kernel.bin', 'stock-recovery.squashfs', DDR, READER, WRITER,
+            READER + '.sha256', WRITER + '.sha256', 'spl/run.py', 'spl/factory.py', 'spl/stock.py'}
+
+
+@dataclass(frozen=True)
+class Kit:
+    ddr: bytes
+    reader: bytes
+    writer: bytes
+    boot: bytes
+    kernel: bytes
+    rootfs: bytes
+    main_size: int
+    main_sha: str
+
+    def target(self, index):
+        if index == BOOT:
+            return self.boot[:BLOCK]
+        if not 0 <= index < BOOT:
+            raise ValueError('Not a rescue destination')
+        data = self.kernel if index < KERNEL_BLOCKS else self.rootfs
+        offset = (index if index < KERNEL_BLOCKS else index - KERNEL_BLOCKS) * BLOCK
+        return data[offset:offset + BLOCK].ljust(BLOCK, b'\xff')
+
+
+def files(root):
+    # Compare against an inventory, never resolve a path supplied by SHA256SUMS.
+    paths = {}
+    for path in root.rglob('*'):
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            raise ValueError(f'Not a regular package file: {path}')
+        if path.name in ('.DS_Store', 'desktop.ini'):
+            continue  # Finder and Explorer may create these on opening the folder.
+        paths[path.relative_to(root).as_posix()] = path
+    if not REQUIRED | {'SHA256SUMS'} <= paths.keys():
+        raise ValueError('Incomplete kit. Extract the entire ZIP, including .build/spl.')
+    manifest = paths.pop('SHA256SUMS').read_text(encoding='utf-8')
+    assets = {}
+    for line in manifest.splitlines():
+        digest, sep, name = line.partition('  ')
+        if not sep or name not in paths or not re.fullmatch('[a-f0-9]{64}', digest):
+            raise ValueError(f'Invalid, missing or duplicate SHA256SUMS entry: {name}')
+        data = paths.pop(name).read_bytes()
+        if sha256(data).hexdigest() != digest:
+            raise ValueError(f'SHA-256 mismatch: {name}')
+        if name in REQUIRED:
+            assets[name] = data
+    if paths:
+        raise ValueError(f'Unlisted package file: {next(iter(paths))}')
+    return assets
+
+
+def release_ids(source):
+    # Read constants as data, not executable Python. Verify the trusted ZIP
+    # separately: the enclosed manifest detects corruption, not substitution.
+    ids = {}
+    for node in ast.parse(source).body:
+        if (not isinstance(node, ast.Assign) or len(node.targets) != 1 or
+                not isinstance(node.targets[0], ast.Name) or node.targets[0].id in ids):
+            raise ValueError('Invalid stock_hashes.py')
+        ids[node.targets[0].id] = ast.literal_eval(node.value)
+    for key in ('KERNEL_SHA', 'ROOTFS_SHA', 'MAIN_KERNEL_SHA'):
+        if not isinstance(ids.get(key), str) or not re.fullmatch('[0-9a-f]{64}', ids[key]):
+            raise ValueError(f'Invalid release ID: {key}')
+    size = ids.get('MAIN_KERNEL_SIZE')
+    if type(size) is not int or not BLOCK <= size <= KERNEL_BLOCKS * BLOCK:
+        raise ValueError('Invalid MainOS identity extent')
+    return ids
+
+
+def verify(root):
+    data = files(root)
+    ids = release_ids(data['stock_hashes.py'])
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(root / 'spl'))
+    import factory
+    boot = data['stock-boot.bin']
+    if len(boot) != BOOT_BLOCKS * BLOCK or sha256(boot).hexdigest() != factory.STOCK_SHA:
+        raise ValueError('Not the exact DISC factory boot partition')
+    factory.check_crcs(boot)
+    if sha256(data[DDR]).hexdigest() != DDR_SHA:
+        raise ValueError('Unexpected DISC DDR bootstrap')
+    for name in (READER, WRITER):
+        image = data[name]
+        if (not 0 < len(image) <= 0x2800 or len(image) % 4 or
+                data[name + '.sha256'].split() != [sha256(image).hexdigest().encode(), name.encode()]):
+            raise ValueError(f'Invalid SRAM probe: {name}')
+    kernel = data['stock-recovery-kernel.bin']
+    rootfs = data['stock-recovery.squashfs']
+    if not 64 < len(kernel) <= KERNEL_BLOCKS * BLOCK or sha256(kernel).hexdigest() != ids['KERNEL_SHA']:
+        raise ValueError('Unexpected stock Recovery kernel')
+    magic, hcrc, _, size, load, entry, dcrc, kind = struct.unpack_from('>8I', kernel)
+    if (magic != 0x27051956 or size != len(kernel) - 64 or load != 0x80f00000 or
+            entry != load or kind != 0x05050200 or crc32(memoryview(kernel)[64:]) != dcrc or
+            crc32(kernel[:4] + bytes(4) + kernel[8:64]) != hcrc):
+        raise ValueError('Invalid DISC Recovery uImage')
+    if (not 96 <= len(rootfs) <= 24 << 20 or rootfs[:4] != b'hsqs' or
+            struct.unpack_from('<HH', rootfs, 28) != (4, 0) or
+            not 96 <= struct.unpack_from('<Q', rootfs, 40)[0] <= len(rootfs) or
+            sha256(rootfs).hexdigest() != ids['ROOTFS_SHA']):
+        raise ValueError('Unexpected stock Recovery SquashFS')
+    return Kit(data[DDR], data[READER], data[WRITER], boot, kernel, rootfs,
+               ids['MAIN_KERNEL_SIZE'], ids['MAIN_KERNEL_SHA'])
+
+
+def classify(first, stock):
+    import factory
+    if first == memoryview(stock)[:BLOCK]:
+        return 'factory'
+    # Reconstruct only a missing suffix of a known sequential page program.
+    # Unknown SPLs, alternate layout pages and arbitrary corruption are not
+    # evidence of interruption, even on a board with a matching MainOS.
+    used = len(first.rstrip(b'\xff'))
+    end = (used + PAGE - 1) // PAGE * PAGE
+    complete = sha256(first[:end])
+    complete.update(memoryview(stock)[end:])
+    if complete.hexdigest() == factory.PATCHED_SHA:
+        return 'custom' if end > 0x5800 else 'interrupted'
+    if end <= 0x5800:
+        if first[:end] == stock[:end]:
+            return 'interrupted'
+        if end <= factory.START:
+            # Custom header was programmed, but not the selector page yet.
+            prefix = bytearray(stock[:end])
+            prefix[factory.CODE_CRC], prefix[factory.HEAD_CRC] = 0x20, 0x24
+            if first[:end] == prefix:
+                return 'interrupted'
+    raise RuntimeError('Unknown boot image or partition table; refusing rescue')
+
+
+class Rescue:
+    def __init__(self, rom, kit):
+        import run
+        self.run = run
+        self.rom = rom
+        self.kit = kit
+        self.flag = None
+        self.main_prefix = bytes(32)
+
+    def step(self, command, index):
+        result = self.rom.step(command, index, CHIP)
+        if result.chip != CHIP or (self.flag is not None and result.flag != self.flag):
+            raise RuntimeError('NAND or boot selection changed')
+        self.flag = result.flag
+        return result
+
+    def read(self, start, count):
+        for index in range(start, start + count, BATCH):
+            status = self.step(self.run.READ_RESCUE, index)
+            batch = [self.rom.read(READBACK + i * BLOCK, BLOCK) for i in range(BATCH)]
+            if status.pb:
+                if index >= BOOT:
+                    raise RuntimeError('ECC correction in identity data')
+                self.step(self.run.READ_RESCUE, index)
+                for i, block in enumerate(batch):
+                    if self.rom.read(READBACK + i * BLOCK, BLOCK) != block:
+                        raise RuntimeError(f'Unstable ECC data at Recovery block {index+i}')
+            yield from batch
+
+    def read_boot(self):
+        blocks = self.read(BOOT, BOOT_BLOCKS)
+        first = next(blocks)
+        for block in blocks:
+            if block.count(255) != BLOCK:
+                raise RuntimeError('Unexpected data in boot tail; no safe stock restore')
+        return first
+
+    def identify(self):
+        first = self.read_boot()
+        self.boot_hash = sha256(first).digest()
+        state = classify(first, self.kit.boot)
+        if state == 'interrupted':
+            print('Interrupted boot. Checking the full MainOS kernel read-only...', flush=True)
+            digest = sha256()
+            remaining = self.kit.main_size
+            for block in self.read(MAIN, (remaining + BLOCK - 1) // BLOCK):
+                if remaining == self.kit.main_size:
+                    self.main_prefix = sha256(block).digest()
+                digest.update(memoryview(block)[:remaining])
+                remaining -= BLOCK
+                if remaining <= 0:
+                    break
+            if digest.hexdigest() != self.kit.main_sha:
+                raise RuntimeError('MainOS identity mismatch; cannot establish DISC layout')
+        print(f'C892 DISC: {state} boot, selector {self.run.FLAGS[self.flag]} (preserved).')
+        if self.flag == self.run.RECOVERY:
+            print('WARNING: Recovery remains pending. The next boot can run the stock updater!')
+        return state
+
+    def differences(self):
+        # Complete preflight before authorizing any erase. Store hashes only;
+        # the writer checks them against fresh NAND reads, including markers.
+        changed = {}
+        for index, block in enumerate(self.read(0, BOOT)):
+            if block != self.kit.target(index):
+                changed[index] = sha256(block).digest()
+        return changed
+
+    def write(self, index, before):
+        target = self.kit.target(index)
+        approval = struct.pack('<III32s32s32s32s', index, ~index & 0xffffffff, self.flag, before,
+                               sha256(target).digest(), self.boot_hash, self.main_prefix)
+        self.rom._transfer(INCOMING, target)
+        self.rom.load(self.run.BASE + self.run.MESSAGE.size, approval)
+        self.step(self.run.WRITE_RESCUE, index)
+        if self.rom.read(READBACK, BLOCK) != target:
+            raise RuntimeError(f'USB verification failed at rescue index {index}')
+
+    def restore(self, authorized):
+        self.rom.load(self.run.ENTRY, self.kit.reader)
+        boot_needed = self.identify() != 'factory'
+        print('Checking both complete Recovery partitions...', flush=True)
+        changed = self.differences()
+        kernels = sum(i < KERNEL_BLOCKS for i in changed)
+        print(f'Changed blocks: filesystem {len(changed)-kernels}, kernel {kernels}, boot {int(boot_needed)}.')
+        if not changed and not boot_needed:
+            print('All three stock images already match. No NAND writes.')
+            return
+        if not authorized:
+            print('Read-only inspection finished. No NAND writes.')
+            return
+        print('This erases the changed blocks. Remove the SD. Maintain stable USB power.\n'
+              'Interruption can leave the DISC unbootable. The boot selector will NOT be cleared.')
+        if input('Type RESTORE DISC to arm: ') != 'RESTORE DISC':
+            raise RuntimeError('Cancelled; no writes requested')
+        try:
+            if changed:
+                self.run.watch(self.rom, self.flag, 'restore stock Recovery')
+                print('Release PLAY. Restoring Recovery; keep USB connected.', flush=True)
+                self.rom.load(self.run.ENTRY, self.kit.writer)
+                # Filesystem first, superblock last. Kernel header last of all.
+                for number, index in enumerate(reversed(changed), 1):
+                    self.write(index, changed[index])
+                    if number % 16 == 0 or number == len(changed):
+                        print(f'Verified Recovery blocks: {number}/{len(changed)}.', flush=True)
+            self.rom.load(self.run.ENTRY, self.kit.reader)
+            if self.differences():
+                raise RuntimeError('Independent full Recovery readback failed')
+            if sha256(self.read_boot()).digest() != self.boot_hash:
+                raise RuntimeError('Boot changed during rescue')
+            if boot_needed:
+                self.run.watch(self.rom, self.flag, 'restore stock boot block zero')
+                print('Keep PLAY held and USB connected until verification finishes.', flush=True)
+                self.rom.load(self.run.ENTRY, self.kit.writer)
+                self.write(BOOT, self.boot_hash)
+                self.rom.load(self.run.ENTRY, self.kit.reader)
+                if self.read_boot() != self.kit.target(BOOT):
+                    raise RuntimeError('Independent full boot readback failed')
+        except (Exception, KeyboardInterrupt):
+            print('STOP: restore incomplete or uncertain. Keep USB connected. Do not retry blindly '
+                  'or boot normally until the flash state is known.', file=sys.stderr)
+            raise
+        print('Verified stock boot, Recovery kernel and filesystem. Release PLAY and power off.')
+        if self.flag == self.run.RECOVERY:
+            print('Recovery is still pending. Leave the SD out; the stock updater may run.')
+
+
+def connect(kit, restore):
+    import usb.core
+    import usb.util
+    import run
+    try:
+        import libusb_package
+    except ImportError:
+        backend = None  # Use PyUSB system library discovery.
+    else:
+        backend = libusb_package.get_libusb1_backend()
+    devices = list(usb.core.find(find_all=True, idVendor=0xa108, idProduct=0xeaef, backend=backend))
+    if len(devices) != 1:
+        raise RuntimeError(f'Expected exactly one DISC in mask ROM, found {len(devices)}. '
+                           'Remove SD, power off, hold VOL-, plug in USB, release VOL-.')
+    dev = devices[0]
+    try:
+        usb.util.claim_interface(dev, 0)
+        if bytes(dev.ctrl_transfer(0xc0, 0, 0, 0, 5, 1000)) != b'X2000':
+            raise RuntimeError('Unexpected mask-ROM CPU identity')
+        rom = run.Rom(dev)
+        rom.load(run.BASE, kit.ddr)
+        rom.control(4, run.ENTRY)
+        time.sleep(2)
+        Rescue(rom, kit).restore(restore)
+    finally:
+        usb.util.dispose_resources(dev)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--verify', action='store_true', help='verify the extracted kit offline, without USB')
+    mode.add_argument('--restore', action='store_true', help='restore stock after typed confirmation and PLAY')
+    args = parser.parse_args()
+    kit = verify(ROOT)
+    print('Verified package checksums and stock inputs.', flush=True)
+    if not args.verify:
+        connect(kit, args.restore)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, SyntaxError, EOFError, ImportError, KeyboardInterrupt) as exc:
+        sys.exit(f'Stopped: {exc or "interrupted"}')

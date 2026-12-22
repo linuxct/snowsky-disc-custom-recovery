@@ -9,6 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 ROWS = [
     ('Navigation', ['home', 'no-sd', 'unmounted', 'unknown-charge', 'custom-spl', 'about']),
     ('Advanced', ['advanced', 'advanced-mount', 'advanced-eject', 'advanced-restore', 'advanced-about', 'advanced-back']),
+    ('Device RTC', ['advanced-clock', 'clock-manual', 'clock-skip', 'clock-failed']),
+    ('Clock setup', ['clock-year', 'clock-month', 'clock-day', 'clock-hour', 'clock-minute', 'clock-second']),
     ('SD explorer', ['images-first', 'images-middle', 'images-tail', 'images-last', 'images-wrap', 'backup-folders']),
     ('Folders', ['nested', 'folder-up', 'empty-folder', 'folder-return', 'nested-backup']),
     ('Choose an image', ['images', 'no-images', 'no-backups', 'check-failed']),
