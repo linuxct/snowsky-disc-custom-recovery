@@ -1,23 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Physical mtd0 operations on one qualified DISC chip. No relocation,
+/* Physical mtd0 operations on identified DISC NAND. No relocation,
  * bad-block skipping or host-supplied offsets. */
 #define BOOT_DATA ((u32 *)0xa0400000u)
 #define BOOT_BLOCKS 16u
 #define WORDS_PER_PAGE (NAND_PAGE / 4)
 _Static_assert(BOOT_BLOCKS * BLOCK == 0x200000, "mtd0 extent");
 
-/* C892: one plane, ECCS = C0[5:4]. Require clean pages, not merely
- * correctable ones. Check the first two spare markers in every block. */
-static int read_boot(u32 *dst, u32 blocks) {
+/* Require clean pages, not merely correctable ones. Check the first
+ * two spare markers in every block, using the same plane as the data. */
+static int read_boot(const struct chip *chip, u32 *dst, u32 blocks) {
     for (u32 page = 0; page < blocks * PAGES; ++page) {
         u32 status, marker;
         if (nand_page_read(page, &status) || (status & ST_OIP)) return IO;
-        if (status & 0x30) return BOOT_ECC;
+        if (ecc_code(chip, status)) return BOOT_ECC;
+        u32 col = plane(chip, page / PAGES);
         if (page % PAGES < 2) {
-            if (nand_read_cache(NAND_PAGE, &marker, 4)) return IO;
+            if (nand_read_cache(col | NAND_PAGE, &marker, 4)) return IO;
             if ((marker & 255) != 255) return BAD_BLOCK;
         }
-        if (nand_read_cache(0, dst + page * WORDS_PER_PAGE, NAND_PAGE)) return IO;
+        if (nand_read_cache(col, dst + page * WORDS_PER_PAGE, NAND_PAGE)) return IO;
     }
     return OK;
 }
@@ -64,11 +65,12 @@ static int program_boot(u32 protection) {
     return OK;
 }
 
-static int install_custom_spl(u32 protection) {
+static int install_custom_spl(const struct chip *chip, u32 protection) {
+    if (chip->id == DISC_KERNEL_ONLY_ID) return CHIP;
     if (M->flag == RECOVERY) return PENDING;
     if (M->expected_id != M->id || M->expected != M->flag) return CHANGED;
     if (!(protection & A0_PROTECT)) return UNPROTECTED;
-    int err = read_boot(BOOT_DATA, BOOT_BLOCKS);
+    int err = read_boot(chip, BOOT_DATA, BOOT_BLOCKS);
     if (err) return err;
     if (!block_matches(BOOT_DATA, stock_block)) return BOOT_CHANGED;
     for (u32 i = BLOCK / 4; i < BOOT_BLOCKS * BLOCK / 4; ++i)
@@ -91,7 +93,7 @@ static int install_custom_spl(u32 protection) {
     if (err) return err;
     /* Fresh physical read into a different buffer. The host then replaces
      * this writer with the read-only binary and checks all 16 blocks. */
-    err = read_boot(SNAPSHOT, 1);
+    err = read_boot(chip, SNAPSHOT, 1);
     if (err) return err;
     return block_matches(SNAPSHOT, custom_block) ? OK : VERIFY;
 }

@@ -18,7 +18,6 @@
 #define LEGACY_STOCK "stock-spl.bin"
 #define ERASE_GUARD "/tmp/.disc-spl-unsafe"
 #define PAGE_BYTES 2048u
-#define OOB_BYTES 64u
 #define MIB (1024u * 1024u)
 
 _Static_assert(BLOCK_SIZE_BYTES == 64 * PAGE_BYTES, "DISC eraseblock");
@@ -27,48 +26,70 @@ static unsigned char boot[2 * MIB];
 static unsigned char boot_sha[SHA_LEN];
 static unsigned char block[BLOCK_SIZE_BYTES];
 
-/* Linux, unlike the USB writer, uses the bound driver's NAND operations.
- * Its probe can run again on resume, and early messages can leave the ring.
- * A conflicting ID is a veto, not an excuse to fall back to geometry. */
-static const char *check_nand_profile(void) {
+/* Linux uses the bound driver's SFC operations, never raw chip commands.
+ * The driver publishes ecc_max - 1 as the partition's ECC strength. */
+static const struct { uint16_t id; uint8_t spare, strength; } profiles[] = {
+#define NAND(id, oob, ecc, bits, bad, addr, planes) {id, oob, ecc - 1},
+#include "../spl/nand_profiles.h"
+#undef NAND
+};
+#define PROFILE_COUNT (sizeof profiles / sizeof *profiles)
+#define PROBE_PREFIX "Found Supported device, id_manufactory"
+
+static unsigned probe_id(const char *text) {
+    char expected[96];
+    for (unsigned i = 0; i < PROFILE_COUNT; ++i) {
+        unsigned id = profiles[i].id;
+        snprintf(expected, sizeof expected, PROBE_PREFIX " = 0x%02x, id_device = 0x%02x",
+                 id >> 8, id & 255);
+        if (!strcmp(text, expected)) return id;
+    }
+    return 0;
+}
+
+static const char *check_nand_profile(unsigned spare, int writing) {
     enum { READ_ALL = 3 };
     char *log = (char *)boot;
     int n = klogctl(READ_ALL, log, sizeof boot - 1);
-    unsigned matches = 0;
+    unsigned id = 0;
     if (n > 0) {
-        /* An unrelated binary message must not hide a later conflicting ID. */
+        /* Resume can repeat the probe. Never let a malformed, conflicting
+         * or unknown ID fall through to the missing-log path. */
         for (int i = 0; i < n; ++i) if (!log[i]) log[i] = '?';
         log[n] = 0;
         char *line;
         while ((line = strsep(&log, "\n"))) {
-            char *id = strstr(line, "Found Supported device, id_manufactory");
-            if (!id) continue;
-            if (strncmp(line, "<6>", 3) || !log ||
-                strcmp(id, "Found Supported device, id_manufactory = 0xc8, id_device = 0x92")) {
-                fprintf(stderr, "SPL: conflicting NAND probe: %.96s\n", id);
+            char *text = strstr(line, PROBE_PREFIX);
+            if (!text) continue;
+            unsigned found = probe_id(text);
+            if (strncmp(line, "<6>", 3) || !log || !found || (id && found != id)) {
+                fprintf(stderr, "SPL: conflicting NAND probe: %.96s\n", text);
                 return "Unexpected NAND ID";
             }
-            ++matches;
+            id = found;
         }
     }
-    if (matches) {
-        fprintf(stderr, "SPL: NAND ID c892 (%u kernel probes)\n", matches);
-        return NULL;
-    }
 
-    /* The DISC SFC driver exports ecc_max - 1 (8 - 1 on GD5F2GM7UE).
-     * This is a compatibility check, not a JEDEC ID. Still require the
-     * exact live layout, device geometry, OOB, ECC and full boot digest. */
-    fprintf(stderr, "SPL: no NAND probe in kernel log (bytes=%d errno=%d)\n",
-            n, n < 0 ? errno : 0);
     FILE *f = fopen("/sys/class/mtd/mtd0/ecc_strength", "re");
     if (!f) return "Cannot read NAND profile";
-    char value[16] = {0};
-    int ok = fgets(value, sizeof value, f) && !strcmp(value, "7\n") &&
+    int strength = fgetc(f);
+    int ok = strength >= '0' && strength <= '9' && fgetc(f) == '\n' &&
              fgetc(f) == EOF && !ferror(f);
-    if (fclose(f)) ok = 0;
-    fprintf(stderr, "SPL: MTD ECC strength=%s", *value ? value : "unavailable\n");
-    return ok ? NULL : "Unexpected NAND profile";
+    if (fclose(f) || !ok) return "Cannot read NAND profile";
+    strength -= '0';
+    fprintf(stderr, "SPL: NAND probe=%04x spare=%u ECC strength=%d\n", id, spare, strength);
+
+    /* With the probe rotated out, never infer an ID from geometry. A
+     * write requires that every matching profile can boot this SPL. */
+    int match = 0;
+    for (unsigned i = 0; i < PROFILE_COUNT; ++i) {
+        if ((id && profiles[i].id != id) || profiles[i].spare != spare ||
+            profiles[i].strength != strength) continue;
+        if (writing && profiles[i].id == DISC_KERNEL_ONLY_ID)
+            return id ? "SPL does not support this NAND" : "Need NAND ID - reboot Recovery";
+        match = 1;
+    }
+    return match ? NULL : "Unexpected NAND profile";
 }
 
 /* Match the complete Cloner layout in the live kernel. Neither mtd index
@@ -107,13 +128,14 @@ static int layout_matches(void) {
     return !fclose(f) && ok;
 }
 
-static int boot_node(int fd) {
+static const char *boot_node(int fd, int writing) {
     struct stat st;
     struct mtd_info_user m;
-    return !fstat(fd, &st) && S_ISCHR(st.st_mode) && st.st_rdev == makedev(MTD_CHAR_MAJOR, 0) &&
-           !ioctl(fd, MEMGETINFO, &m) && m.type == MTD_NANDFLASH && m.flags == MTD_CAP_NANDFLASH &&
-           m.size == sizeof boot && m.erasesize == BLOCK_SIZE_BYTES &&
-           m.writesize == PAGE_BYTES && m.oobsize == OOB_BYTES;
+    if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || st.st_rdev != makedev(MTD_CHAR_MAJOR, 0) ||
+        ioctl(fd, MEMGETINFO, &m) || m.type != MTD_NANDFLASH || m.flags != MTD_CAP_NANDFLASH ||
+        m.size != sizeof boot || m.erasesize != BLOCK_SIZE_BYTES || m.writesize != PAGE_BYTES)
+        return "Wrong or inaccessible boot device";
+    return check_nand_profile(m.oobsize, writing);
 }
 
 static int clean_ecc(int fd) {
@@ -131,10 +153,10 @@ static int good_block(int fd, off_t start) {
     _Static_assert(sizeof start == 8, "MEMGETBADBLOCK requires a 64-bit offset");
     if (ioctl(fd, MEMGETBADBLOCK, &start)) return 0;
     for (unsigned i = 0; i < 2; ++i) {
-        unsigned char spare[OOB_BYTES] = {0};
+        unsigned char marker = 0;
         struct mtd_oob_buf64 oob = {.start = start + i * PAGE_BYTES,
-            .length = sizeof spare, .usr_ptr = (uintptr_t)spare};
-        if (ioctl(fd, MEMREADOOB64, &oob) || oob.length != sizeof spare || spare[0] != 0xff)
+            .length = 1, .usr_ptr = (uintptr_t)&marker};
+        if (ioctl(fd, MEMREADOOB64, &oob) || oob.length != 1 || marker != 0xff)
             return 0;
     }
     return 1;
@@ -187,12 +209,11 @@ static const char *open_boot(int *fd, int write_access, enum boot_image *install
     *installed = BOOT_UNKNOWN;
     if (spl_unsafe()) return "SPL unsafe - do not reboot";
     if (install_state() != NO_REQUEST) return "OS installation pending";
-    const char *err = check_nand_profile();
-    if (err) return err;
     if (!layout_matches()) return "Unexpected NAND partitions";
     *fd = open("/dev/mtd0", (write_access ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
-    if (*fd < 0 || !boot_node(*fd)) return "Wrong or inaccessible boot device";
-    return read_boot(*fd, installed);
+    if (*fd < 0) return "Cannot open boot device";
+    const char *err = boot_node(*fd, write_access);
+    return err ? err : read_boot(*fd, installed);
 }
 
 const char *spl_review(enum boot_image *installed) {

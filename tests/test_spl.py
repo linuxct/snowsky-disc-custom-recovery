@@ -30,6 +30,30 @@ TABLE = b'nand\x08\0\0\0' + b''.join(
                               (b'kernel2', 8, 138), (b'rootfs2', 25, 146), (b'ota', 1, 171),
                               (b'mac', 1, 172), (b'userdata', 83, 173)])
 
+# Independent of the probe and host tables: C0 field width (starting at bit
+# 4) and status values rejected by the stock driver. Only the GD5F2GQ4UC
+# reads a third column byte; dual-plane parts select with block bit 0.
+ECC = dict.fromkeys((0x0bf2, 0xa1e2, 0xa1e5, 0xba72, 0xc222, 0xc226, 0xc2a6, 0xc832,
+                     0xc852, 0xc892, 0xc8d2, 0xc952, 0xcd72, 0xe522, 0xe572), (2, (2, 3))) | {
+    0x0b12: (4, (15,)),
+    0x2c24: (3, (2,)),
+    0x9ca1: (2, (3,)),
+    0xc8b2: (3, (7,)),
+    0xe5b2: (3, (2, 4, 6, 7)),
+    0xe5f2: (3, (2, 4, 6, 7)),
+}
+TWO_PLANE = {0x2c24, 0xba72, 0xc222, 0xe522, 0xe572, 0xe5f2}
+
+
+def raw_step(rom, command, expected, chip):
+    """Send an otherwise host-forbidden mailbox request to the linked probe."""
+    args = (1, command, expected, chip)
+    rom.load(run.BASE, run.MESSAGE.pack(run.REQUEST, *args, *([0] * 8), b''))
+    rom.control(4, run.ENTRY)
+    reply = run.MESSAGE.unpack(rom.read(run.BASE, run.MESSAGE.size))
+    assert reply[:5] == (run.DONE, *args)
+    return run.Result(*reply[5:])
+
 
 class Board:
     def __init__(self):
@@ -42,6 +66,7 @@ class Board:
         self.keys = itertools.repeat(0)
         self.block = bytearray(run.record(run.MAIN))
         self.table, self.id = TABLE, 0xc892
+        self.addrless_id = False
         self.regs, self.features = {}, {0xa0: 0x38, 0xb0: 0x10, 0xc0: 0}
         self.marker, self.ecc, self.failure = 0xff, 0, ''
         self.commands, self.changes = [], []
@@ -84,6 +109,25 @@ class Board:
             return next(self.fifo)
         return self.regs.get(offset, 0)
 
+    def column(self, width):
+        # Decode the argument selected by the command descriptor, not just
+        # ARG0: the CPU can populate ARG0 while the SFC transmits ARG2.
+        cdt = 0x800 + (self.regs[0x7c] & 63) * 16
+        assert self.regs[cdt + 4] >> 26 == width
+        return self.regs[0x80 + (self.regs[cdt] & 15) * 4]
+
+    def plane(self, page):
+        return 4096 if self.id in TWO_PLANE and page & 64 else 0
+
+    def cache_column(self):
+        col = self.column(3 if self.id == 0xc8b2 else 2)
+        assert col & 4096 == self.plane(self.page)
+        return col & ~4096
+
+    def check_program(self, page):
+        # PROGRAM LOAD selects the column before EXECUTE supplies the row.
+        assert self.load_column == self.plane(page) and len(self.load) == 2048
+
     def sfc_write(self, uc, offset, size, val, data):
         reg = self.regs
         reg[offset] = val
@@ -97,25 +141,28 @@ class Board:
         xfer = reg[0x804 + (reg[0x7c] & 63) * 16]
         cmd = xfer & 0xff
         self.commands.append(cmd)
-        page, col = reg[0x84], reg[0x80]
+        page = reg[0x84]
         start = self.kernel_start
         if cmd == 0xff:
             self.features[0xc0] = 0
         elif cmd == 0x9f:
-            self.fifo = iter([int.from_bytes(self.id.to_bytes(2, 'big'), 'little')])
+            width = xfer >> 26
+            assert width in (0, 1)
+            chip = 0xffff if width and self.addrless_id else self.id
+            self.fifo = iter([int.from_bytes(chip.to_bytes(2, 'big'), 'little')])
         elif cmd == 0x0f:
             self.fifo = iter([self.features[reg[0x88]]])
         elif cmd == 0x13:
             assert (page in (0, 11) or OTA <= page < OTA + 64 or
                     (self.kernel is not None and start <= page < start + KERNEL_PAGES))
             self.page = page
-            self.features[0xc0] = self.ecc if page == OTA else 0x20 if page == self.bad_ecc else 0
+            self.features[0xc0] = self.ecc if page == OTA else 0
+            if page == self.bad_ecc:
+                self.features[0xc0] = ECC[self.id][1][0] << 4
         elif cmd == 0x0b:
+            col = self.cache_column()
             if start <= self.page < start + KERNEL_PAGES:
                 block = (self.page - start) // 64
-                if self.id == 0xc222 and block % 2:
-                    assert col & 4096
-                    col -= 4096
                 if col == 2048:
                     assert self.page % 64 == 0
                     self.fifo = iter([0 if block in self.bad else 255])
@@ -126,15 +173,18 @@ class Board:
             elif col == 2048:
                 self.fifo = iter([self.marker if self.page == OTA else 255])
             elif self.page == 11:
+                assert col == 0
                 self.fifo = iter(memoryview(self.table).cast('I'))
             else:
+                assert col == 0
                 i = (self.page - OTA) * 2048
                 self.fifo = iter(memoryview(self.block)[i:i+2048].cast('I'))
         elif cmd == 0x06:
             assert not self.features[0xa0] & 0x7e and self.features[0xb0] & 0x10
             self.enabled = True
         elif cmd == 0x02:
-            assert col == 0 and self.enabled
+            assert self.enabled
+            self.load_column = self.column(2)
             self.load = bytearray()
         elif cmd in (0xd8, 0x10):
             assert page == OTA and self.enabled
@@ -144,7 +194,8 @@ class Board:
                 self.block[:] = ERASED
                 self.features[0xc0] = 4 if self.failure == 'erase' else 0
             else:
-                assert self.block == ERASED and len(self.load) == 2048
+                self.check_program(page)
+                assert self.block == ERASED
                 self.block[:2048] = self.load
                 if self.failure == 'readback':
                     self.block[-1] = 0
@@ -233,6 +284,26 @@ class Spl(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'invalid request'):
             self.rom.step(run.SET, run.MAIN, self.board.id)
         self.assertFalse(set(self.board.commands) & {0x06, 0x02, 0x10, 0xd8, 0x1f})
+
+    def test_id_without_address(self):
+        b = self.board
+        b.id, b.addrless_id = 0x0b12, True
+        self.assertEqual(self.rom.step(run.INSPECT).chip, b.id)
+        self.assertEqual(b.commands.count(0x9f), 2)
+
+    def test_host_rejects_unknown_chip_in_success_reply(self):
+        read = self.board.read
+
+        def spoof(*args, **kwargs):
+            data = read(*args, **kwargs)
+            fields = list(run.MESSAGE.unpack(data))
+            if fields[0] == run.DONE:
+                fields[9] = 0x1234
+                return run.MESSAGE.pack(*fields)
+            return data
+
+        with patch.object(self.board, 'read', spoof), self.assertRaisesRegex(RuntimeError, '(?i)unsupported'):
+            self.rom.step(run.INSPECT)
 
     def test_boot_kernel_handoff(self):
         # Distinct page data crosses a bad block and both planes; the final
@@ -409,6 +480,7 @@ class Spl(unittest.TestCase):
 
     def test_refusals(self):
         b = self.board
+        before = self.rom.step(run.INSPECT)
         self.rom.install_probe('set-recovery')
         for pins in (0, run.UP, run.DOWN, run.PLAY | run.UP):
             b.keys = itertools.repeat(pins)
@@ -416,13 +488,14 @@ class Spl(unittest.TestCase):
                 self.rom.step(run.SET, run.MAIN, b.id)
         b.keys = itertools.repeat(run.PLAY)
         for field, value, why in [('table', bytes(len(TABLE)), 'partition table'),
-                                  ('id', 0x1234, 'unsupported'), ('marker', 0, 'bad physical'),
+                                  ('id', 0x1234, 'unsupported'), ('id', 0xc222, 'flag or chip changed'),
+                                  ('marker', 0, 'bad physical'),
                                   ('ecc', 0x20, 'uncorrectable'), ('block', ERASED, 'unrecognized'),
                                   ('block', b.block[:-1] + b'X', 'extra data'),
                                   ('block', run.record(run.BACKUP), 'changed')]:
             with self.subTest(field=field), patch.object(b, field, value):
-                with self.assertRaisesRegex(RuntimeError, why):
-                    self.rom.step(run.SET, run.MAIN, b.id)
+                with self.assertRaisesRegex(RuntimeError, why + '.*erase_attempted=0'):
+                    self.rom.step(run.SET, before.flag, before.chip)
         self.assertFalse(set(b.commands) & {0x1f, 0x06, 0xd8, 0x10})
 
     def test_write_failures_restore_protection(self):

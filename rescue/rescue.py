@@ -14,7 +14,6 @@ import time
 from zlib import crc32
 
 ROOT = Path(__file__).resolve().parent
-CHIP = 0xc892
 BLOCK, PAGE, BATCH = 128 << 10, 2048, 8
 KERNEL_BLOCKS, ROOT_BLOCKS, BOOT_BLOCKS = 64, 200, 16
 BOOT = KERNEL_BLOCKS + ROOT_BLOCKS
@@ -25,7 +24,8 @@ DDR_SHA = '907f4c924d5d5a733e532cd07efec58f24baa566f104ab058f59686808579fb9'
 READER, WRITER = (f'.build/spl/rescue-{mode}.bin' for mode in ('read', 'write'))
 REQUIRED = {'rescue.py', 'rescue.sh', 'rescue.cmd', 'stock_hashes.py', 'stock-boot.bin',
             'stock-recovery-kernel.bin', 'stock-recovery.squashfs', DDR, READER, WRITER,
-            READER + '.sha256', WRITER + '.sha256', 'spl/run.py', 'spl/factory.py', 'spl/stock.py'}
+            READER + '.sha256', WRITER + '.sha256', 'spl/run.py', 'spl/factory.py', 'spl/stock.py',
+            'spl/nand_profiles.h'}
 
 
 @dataclass(frozen=True)
@@ -163,14 +163,18 @@ class Rescue:
         self.run = run
         self.rom = rom
         self.kit = kit
+        self.chip = 0
         self.flag = None
         self.main_prefix = bytes(32)
 
     def step(self, command, index):
-        result = self.rom.step(command, index, CHIP)
-        if result.chip != CHIP or (self.flag is not None and result.flag != self.flag):
+        if not self.chip and (command != self.run.READ_RESCUE or index != BOOT):
+            raise RuntimeError('Read the boot block first to identify the NAND')
+        result = self.rom.step(command, index, self.chip)
+        if not self.chip:
+            self.chip, self.flag = result.chip, result.flag
+        elif result.chip != self.chip or result.flag != self.flag:
             raise RuntimeError('NAND or boot selection changed')
-        self.flag = result.flag
         return result
 
     def read(self, start, count):
@@ -211,7 +215,7 @@ class Rescue:
                     break
             if digest.hexdigest() != self.kit.main_sha:
                 raise RuntimeError('MainOS identity mismatch; cannot establish DISC layout')
-        print(f'C892 DISC: {state} boot, selector {self.run.FLAGS[self.flag]} (preserved).')
+        print(f'{self.chip:04X} DISC: {state} boot, selector {self.run.FLAGS[self.flag]} (preserved).')
         if self.flag == self.run.RECOVERY:
             print('WARNING: Recovery remains pending. The next boot can run the stock updater!')
         return state
@@ -238,6 +242,8 @@ class Rescue:
     def restore(self, authorized):
         self.rom.load(self.run.ENTRY, self.kit.reader)
         boot_needed = self.identify() != 'factory'
+        if authorized and boot_needed:
+            self.run.require_boot_support(self.kit.boot, self.chip)
         print('Checking both complete Recovery partitions...', flush=True)
         changed = self.differences()
         kernels = sum(i < KERNEL_BLOCKS for i in changed)
@@ -254,7 +260,7 @@ class Rescue:
             raise RuntimeError('Cancelled; no writes requested')
         try:
             if changed:
-                self.run.watch(self.rom, self.flag, 'restore stock Recovery')
+                self.run.watch(self.rom, self.flag, 'restore stock Recovery', self.chip)
                 print('Release PLAY. Restoring Recovery; keep USB connected.', flush=True)
                 self.rom.load(self.run.ENTRY, self.kit.writer)
                 # Filesystem first, superblock last. Kernel header last of all.
@@ -268,7 +274,7 @@ class Rescue:
             if sha256(self.read_boot()).digest() != self.boot_hash:
                 raise RuntimeError('Boot changed during rescue')
             if boot_needed:
-                self.run.watch(self.rom, self.flag, 'restore stock boot block zero')
+                self.run.watch(self.rom, self.flag, 'restore stock boot block zero', self.chip)
                 print('Keep PLAY held and USB connected until verification finishes.', flush=True)
                 self.rom.load(self.run.ENTRY, self.kit.writer)
                 self.write(BOOT, self.boot_hash)

@@ -28,6 +28,13 @@ class UiBoot(unittest.TestCase):
                 run.boot_ui(self.rom, test)
             self.assertFalse(self.board.jumped or self.board.changes)
 
+    def test_unknown_nand_never_loads_kernel(self):
+        self.board.id = 0x1234
+        with self.assertRaisesRegex(RuntimeError, 'unsupported'):
+            run.boot_ui(self.rom, True)
+        self.assertNotIn(0x13, self.board.commands)
+        self.assertFalse(self.board.jumped or self.board.changes)
+
     def test_reject_swapped_archive_before_transfer(self):
         with patch.object(run, 'built_image', return_value=run.built_image('trace-ui')):
             with self.assertRaisesRegex(ValueError, 'RAM archive'):
@@ -66,9 +73,11 @@ class UiBoot(unittest.TestCase):
                 self.assertNotIn('test_fb.so', tar.getnames())
 
     def test_candidate_handoff(self):
+        self.board.id = 0x0b12
         self.handoff(True)
 
     def test_trace_handoff(self):
+        self.board.id = 0xe5f2
         self.handoff(False)
 
 

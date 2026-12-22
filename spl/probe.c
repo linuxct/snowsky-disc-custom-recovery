@@ -1,6 +1,16 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* USB RAM SPL for the DISC. Only read-only boot builds can jump to Linux. */
-#include "chips.h"
+#include "nand.h"
+
+struct chip {
+    u16 id, ecc_bad;
+    u8 ecc_bits, cache_addr, two_plane;
+};
+static const struct chip CHIPS[] = {
+#define NAND(id, oob, strength, bits, bad, addr, planes) {id, bad, bits, addr, planes},
+#include "nand_profiles.h"
+#undef NAND
+};
 #ifdef BOOT_AUTO
 #include "sha256.h"
 #endif
@@ -105,11 +115,14 @@ static const struct chip *identify(void) {
     return 0;
 }
 
+static u32 ecc_code(const struct chip *chip, u32 status) {
+    return (status >> 4) & ((1u << chip->ecc_bits) - 1);
+}
+
 static int page_read(const struct chip *chip, u32 page) {
     u32 status;
     if (nand_page_read(page, &status) || (status & ST_OIP)) return IO;
-    u32 ecc = (status >> 4) & ((1u << chip->ecc_bits) - 1);
-    return (chip->ecc_bad >> ecc) & 1u ? ECC : OK;
+    return (chip->ecc_bad >> ecc_code(chip, status)) & 1u ? ECC : OK;
 }
 
 static u32 plane(const struct chip *chip, u32 block) {
@@ -228,7 +241,6 @@ static int auto_boot(const struct chip *chip) {
     const struct kernel *target = &recovery;
 #ifdef TRACE_UI
     if (M->flag == RECOVERY) return PENDING;
-    if (M->id != 0xc892) return CHIP;
 #else
     if (M->flag != RECOVERY) {
         u32 first = M->held, bouncing = M->bouncing;
@@ -277,15 +289,12 @@ static int inspect(void) {
     nand_init();
     const struct chip *chip = identify();
     if (!chip) return CHIP;
-#if defined(CHECK_SPL) || defined(INSTALL_CUSTOM_SPL) || defined(READ_RECOVERY) || defined(WRITE_RECOVERY) || defined(RESCUE)
-    if (chip->id != 0xc892) return CHIP;
-#endif
     nand_set_cache_addr_bytes(chip->cache_addr);
     u32 config, protection;
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
 #ifdef RESCUE
-    if (M->command == RESCUE_CMD) return rescue_io(protection);
+    if (M->command == RESCUE_CMD) return rescue_io(chip, protection);
 #endif
     int err = check_block(chip, 0);
     if (err) return err;
@@ -301,13 +310,13 @@ static int inspect(void) {
     else if (exact_record(BACKUP)) M->flag = BACKUP;
     else return RECORD;
 #if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
-    if (M->command == RECOVERY_CMD) return recovery_io(protection);
+    if (M->command == RECOVERY_CMD) return recovery_io(chip, protection);
 #endif
 #ifdef CHECK_SPL
-    if (M->command == READ_BOOT) return read_boot(BOOT_DATA, BOOT_BLOCKS);
+    if (M->command == READ_BOOT) return read_boot(chip, BOOT_DATA, BOOT_BLOCKS);
 #endif
 #ifdef INSTALL_CUSTOM_SPL
-    if (M->command == WRITE_CUSTOM_SPL) return install_custom_spl(protection);
+    if (M->command == WRITE_CUSTOM_SPL) return install_custom_spl(chip, protection);
 #endif
 #ifdef BOOT_AUTO
     if (M->command == AUTO) return auto_boot(chip);

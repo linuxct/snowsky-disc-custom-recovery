@@ -58,7 +58,8 @@ class UsbRom:
 
 
 class FactoryBoard:
-    def __init__(self, boot, kernels, flag, keys, table=None, usb=None):
+    def __init__(self, boot, kernels, flag, keys, table=None, usb=None, chip=0xc892):
+        self.chip = chip
         u = self.uc = Uc(UC_ARCH_MIPS, UC_MODE_LITTLE_ENDIAN | UC_MODE_MIPS32)
         u.mem_map(0x12400000, 0x6000)  # TCSM: stack, SPL, zero-initialized BSS
         u.mem_map(0, 0x1400000)        # DDR through the end of both uImages
@@ -123,7 +124,7 @@ class FactoryBoard:
             return
         command, addr, length = reg[0x14] & 0xff, reg[0x30], reg[0x2c]
         if command == 0x9f:
-            self.fifo = iter([0x92c8])
+            self.fifo = iter([int.from_bytes(self.chip.to_bytes(2, 'big'), 'little')])
         elif command == 0x1f:
             assert addr in (0xa0, 0xb0)  # stock protection and ECC register setup
         elif command == 0x13:
@@ -132,6 +133,12 @@ class FactoryBoard:
             assert addr == 0xc0
             self.fifo = iter([0])  # ready, ECC clean
         elif command == 0x6b:
+            assert (reg[0x14] >> 26) & 7 == (3 if self.chip == 0xc8b2 else 2)
+            # FiiO selects the column plane by device byte alone. Some
+            # single-plane parts ignore bit 12; dual-plane parts require it.
+            if self.chip in (0x2c24, 0xba72, 0xc222, 0xe522, 0xe572, 0xe5f2):
+                assert bool(addr & 4096) == bool(self.page & 0x20000)
+            addr &= ~4096
             if addr == 2048:
                 self.fifo = iter([0xffffffff])
                 return

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_spl import Board, ERASED, run
+from test_spl import Board, ECC, ERASED, raw_step, run
 import factory
 import stock
 
@@ -34,7 +34,7 @@ class BootBoard(Board):
                 self.features[0xc0] = self.boot_ecc.get(page, 0)
                 return
             if cmd == 0x0b and self.page < 1024:
-                col = r[0x80]
+                col = self.cache_column()
                 if col == 2048:
                     assert self.page % 64 < 2
                     self.fifo = iter([0 if self.page == self.bad_marker else 255])
@@ -53,7 +53,8 @@ class BootBoard(Board):
                     self.features[0xc0] = 4 if self.failure == 'erase' else 0
                 else:
                     i = page * 2048
-                    assert len(self.load) == 2048 and self.boot[i:i+2048] == ERASED[:2048]
+                    self.check_program(page)
+                    assert self.boot[i:i+2048] == ERASED[:2048]
                     self.boot[i:i+2048] = self.load
                     self.features[0xc0] = 8 if self.failure == 'program' and page == 3 else 0
                     if self.failure == 'readback' and page == 11:
@@ -88,6 +89,7 @@ class Install(unittest.TestCase):
 
     def test_only_first_block_then_independent_read_and_skip(self):
         b = self.board
+        b.id = 0x0b12
         b.block[:] = run.record(run.BACKUP)
         self.request()
         self.assertIn('all 2 MiB match', self.messages.getvalue())
@@ -102,12 +104,42 @@ class Install(unittest.TestCase):
         self.assertFalse(set(b.commands) & {0x1f, 0x06, 0x02, 0xd8, 0x10})
 
     def test_read_only_probe_rejects_all_flash_commands(self):
+        self.board.id = 0xc8b2
         run.install_custom_spl(self.rom, None)
         for command in (run.WRITE_CUSTOM_SPL, run.SET):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
                 self.rom.step(command, run.MAIN, self.board.id)
         self.assertFalse(self.board.changes)
         self.assertFalse(set(self.board.commands) & {0x1f, 0x06, 0x02, 0xd8, 0x10})
+
+    def test_read_boot_requires_clean_ecc_on_every_chip(self):
+        b = self.board
+        self.rom.install_probe('check-spl')
+        for chip, (width, _) in ECC.items():
+            with self.subTest(chip=hex(chip)):
+                b.id = chip
+                # Ignore unrelated bits, but stop at the most significant
+                # ECC bit, just past the odd block's two spare markers.
+                b.boot_ecc = {2: (0xff << (4 + width)) & 255, 66: 1 << (3 + width)}
+                b.reads.clear()
+                with self.assertRaisesRegex(RuntimeError, 'mtd0 ECC not clean.*erase_attempted=0'):
+                    self.rom.step(run.READ_BOOT)
+                self.assertEqual(b.reads[-1], 66)
+        self.assertNotIn(0x1f, b.commands)
+
+    def test_linux_only_chip_can_read_but_not_install(self):
+        b = self.board
+        b.id = 0xe5b2
+        with self.assertRaisesRegex(RuntimeError, 'factory SPL has no NAND entry'):
+            self.request()
+        self.assertEqual(b.reads[-1024:], list(range(1024)))
+        self.rom.install_probe('install-custom-spl')
+        b.keys = itertools.repeat(run.PLAY)
+        result = raw_step(self.rom, run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
+        self.assertIn('unsupported', run.ERRORS[result.error])
+        self.assertEqual((result.chip, result.erased), (b.id, 0))
+        self.assertNotIn(0x1f, b.commands)
+        self.assertFalse(b.changes)
 
     def test_host_gate(self):
         b = self.board
@@ -129,16 +161,22 @@ class Install(unittest.TestCase):
 
     def test_writer_independently_rechecks_before_erase(self):
         b = self.board
+        self.rom.install_probe('check-spl')
+        before = self.rom.step(run.INSPECT)
         self.rom.install_probe('install-custom-spl')
         b.keys = itertools.repeat(run.PLAY)
-        for field, value, reason in [('id', 0xc222, 'unsupported'), ('bad_marker', 1, 'bad physical'),
+        for field, value, reason in [('id', 0x1234, 'unsupported'), ('id', 0xc222, 'flag or chip changed'),
+                                     ('bad_marker', 1, 'bad physical'),
                                      ('bad_marker', 64, 'bad physical'), ('block', run.record(run.RECOVERY), 'pending'),
                                      ('block', run.record(run.BACKUP), 'flag or chip changed')]:
             with self.subTest(field=field, value=reason), patch.object(b, field, value):
                 with self.assertRaisesRegex(RuntimeError, reason + '.*erase_attempted=0'):
-                    self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, 0xc892)
-        for page, status in [(2, 0x10), (100, 0x20), (77, 0x30)]:
-            with patch.dict(b.boot_ecc, {page: status}):
+                    self.rom.step(run.WRITE_CUSTOM_SPL, before.flag, before.chip)
+        result = raw_step(self.rom, run.WRITE_CUSTOM_SPL, before.flag, 0)
+        self.assertEqual((run.ERRORS[result.error], result.erased), ('flag or chip changed', 0))
+        for chip, page, status in [(b.id, 2, 0x10), (b.id, 100, 0x20), (b.id, 77, 0x30),
+                                   (0x0b12, 65, 0x80), (0xc8b2, 64, 0x40), (0xe5f2, 66, 0x50)]:
+            with patch.object(b, 'id', chip), patch.dict(b.boot_ecc, {page: status}):
                 with self.assertRaisesRegex(RuntimeError, 'ECC not clean.*erase_attempted=0'):
                     self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
                 self.assertEqual(b.reads[-1], page)

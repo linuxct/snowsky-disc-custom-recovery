@@ -16,7 +16,6 @@ import run
 BLOCK = run.BLOCK
 COUNT = 200
 BATCH = 8
-CHIP = 0xc892
 READBACK = 0xa0400000
 INCOMING = 0xa0600000
 OUTPUT = run.ROOT / '.build/recovery'
@@ -35,43 +34,44 @@ def package(approved):
     return data.ljust(COUNT * BLOCK, b'\xff')
 
 
-def check_device(result, flag):
-    if result.chip != CHIP or result.flag != flag or flag not in (run.MAIN, run.BACKUP):
+def check_device(result, flag, chip):
+    if result.chip != chip or result.flag != flag or flag not in (run.MAIN, run.BACKUP):
         raise RuntimeError('Unexpected DISC NAND or boot record')
 
 
-def check_boot(rom):
-    result, _, digest = run.read_mtd0(rom)
+def check_boot(rom, chip=0):
+    result, _, digest = run.read_mtd0(rom, chip)
     # The verified Custom SPL treats the exact factory backup record as
     # MainOS, never as a pending Recovery request. Do not normalize the flag.
     if result.flag == run.BACKUP and digest != run.factory.PATCHED_SHA:
         raise RuntimeError('Factory backup record requires the verified Custom SPL')
-    check_device(result, result.flag)
+    flag, chip = result.flag, result.chip
+    check_device(result, flag, chip)
     rom.install_probe('boot-recovery')
-    check_device(rom.step(run.LOAD), result.flag)  # load and read only; never jump to Linux
+    check_device(rom.step(run.LOAD, flag, chip), flag, chip)  # load and read only; never jump to Linux
     kernel = sha256()
     for pos in range(0, run.IMAGE_BYTES, BLOCK):
         kernel.update(rom.read(run.KERNEL + pos, min(BLOCK, run.IMAGE_BYTES - pos)))
     if kernel.hexdigest() != run.KERNEL_SHA:
         raise RuntimeError('Unexpected Recovery kernel')
     print('Verified SPL, Recovery kernel, layout and MainOS boot selection.', flush=True)
-    return digest, result.flag
+    return digest, flag, chip
 
 
-def read_slot(rom, flag):
+def read_slot(rom, flag, chip):
     rom.install_probe('read-recovery')
     data = bytearray()
     corrected = set()
     for index in range(0, COUNT, BATCH):
-        result = rom.step(run.READ_ROOT, index, CHIP)
-        check_device(result, flag)
+        result = rom.step(run.READ_ROOT, index, chip)
+        check_device(result, flag, chip)
         for offset in range(BATCH):
             data.extend(rom.read(READBACK + offset * BLOCK, BLOCK))
         if result.pb:
             print(f'Recovery blocks {index}–{index+BATCH-1}: {result.pe} ECC-corrected pages. '
                   'Checking a second physical read.', flush=True)
-            again = rom.step(run.READ_ROOT, index, CHIP)
-            check_device(again, flag)
+            again = rom.step(run.READ_ROOT, index, chip)
+            check_device(again, flag, chip)
             for offset in range(BATCH):
                 start = (index + offset) * BLOCK
                 if rom.read(READBACK + offset * BLOCK, BLOCK) != data[start:start+BLOCK]:
@@ -99,15 +99,15 @@ def preserve(data, name):
     print(f'Verified {path.name}', flush=True)
 
 
-def write_block(rom, index, old, new, flag):
+def write_block(rom, index, old, new, flag, chip):
     if not 0 <= index < COUNT or len(new) != BLOCK or len(old) != BLOCK:
         raise ValueError('Invalid Recovery block operation')
     approval = struct.pack('<III32s32s', index, index ^ 0xffffffff, flag,
                            sha256(old).digest(), sha256(new).digest())
     rom._transfer(INCOMING, new)
     rom.load(run.BASE + run.MESSAGE.size, approval)
-    result = rom.step(run.WRITE_ROOT, index, CHIP)
-    check_device(result, flag)
+    result = rom.step(run.WRITE_ROOT, index, chip)
+    check_device(result, flag, chip)
     if result.pe:
         print(f'Recovery block {index}: corrected ECC; both on-device hashes verified.', flush=True)
     if rom.read(READBACK, BLOCK) != new:
@@ -115,8 +115,8 @@ def write_block(rom, index, old, new, flag):
 
 
 def install(rom, target, authorized):
-    boot, flag = check_boot(rom)
-    current, corrected = read_slot(rom, flag)
+    boot, flag, chip = check_boot(rom)
+    current, corrected = read_slot(rom, flag, chip)
     preserve(current, 'previous-recovery')
     if len(current) != COUNT * BLOCK or len(target) != len(current):
         raise RuntimeError('Unexpected slot length')
@@ -132,16 +132,16 @@ def install(rom, target, authorized):
     try:
         for number, index in enumerate(todo, 1):
             span = slice(index * BLOCK, (index + 1) * BLOCK)
-            write_block(rom, index, old[span], bytes(new[span]), flag)
+            write_block(rom, index, old[span], bytes(new[span]), flag, chip)
             if number % 16 == 0 or number == len(todo):
                 print(f'Programmed and verified {number}/{len(todo)} changed blocks.', flush=True)
         print('Independent full Recovery readback with the read-only probe...', flush=True)
-        actual, corrected = read_slot(rom, flag)
+        actual, corrected = read_slot(rom, flag, chip)
         if actual != target:
             raise RuntimeError('Whole Recovery readback mismatch')
         print(f'Final read: {len(corrected)} blocks needed ECC correction, all verified.', flush=True)
-        if check_boot(rom) != (boot, flag):
-            raise RuntimeError('SPL or boot record changed during Recovery installation')
+        if check_boot(rom, chip) != (boot, flag, chip):
+            raise RuntimeError('SPL, NAND or boot record changed during Recovery installation')
     except (Exception, KeyboardInterrupt):
         print(f'STOP at Recovery block {index}. Keep USB connected. No automatic retry.', file=sys.stderr)
         raise

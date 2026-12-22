@@ -50,7 +50,7 @@ def stage(root, discfw):
     for name in ('README.md', 'LICENSE', 'assets/logo.svg', 'assets/icon.svg'):
         shutil.copyfile(name, root / name)
     (root / 'spl').mkdir()
-    for name in ('run.py', 'stock.py', 'factory.py'):
+    for name in ('run.py', 'stock.py', 'factory.py', 'nand_profiles.h'):
         shutil.copyfile(Path('spl') / name, root / 'spl' / name)
     (root / BUILD / 'spl').mkdir(parents=True)
     for name in ('rescue-read.bin', 'rescue-write.bin'):

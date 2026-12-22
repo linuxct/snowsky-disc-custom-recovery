@@ -23,7 +23,7 @@ RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recov
 LZO := .build/lzo-2.10
 INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
 LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
-RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h recovery/recovery.mk
+RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h spl/nand_profiles.h recovery/recovery.mk
 HOSTCC ?= cc
 
 .PHONY: recovery recovery-test
@@ -46,6 +46,7 @@ $(RECOVERY_KERNEL): $(STOCK_KERNEL) $(OTA_INFO) branding.py assets/icon.svg asse
 .PHONY: kernel-test
 kernel-test: $(RECOVERY_KERNEL)
 	$(OTA_PYTHON) -m unittest discover -s tests -p test_kernel.py -v
+	$(OTA_PYTHON) -m unittest discover -s tests -p test_nand_profiles.py -v
 
 $(R)/custom-spl.h: $(SPL_DIR)/custom-spl-patch.bin spl/factory.py recovery/selector.py
 	mkdir -p $(@D)

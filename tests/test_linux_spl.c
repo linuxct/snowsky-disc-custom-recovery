@@ -25,6 +25,7 @@
 #define PROBE "<6>[    0.6] ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n"
 static const char *probe = PROBE;
 static const char *strength = "7\n";
+static unsigned spare_bytes = 64;
 static char partitions[] =
     "dev:    size   erasesize  name\n"
     "mtd0: 00200000 00020000 \"uboot\"\n"
@@ -90,7 +91,7 @@ static int test_ioctl(int fd, unsigned long op, void *arg) {
     case MEMGETINFO:
         *(struct mtd_info_user *)arg = (struct mtd_info_user){
             .type = MTD_NANDFLASH, .flags = MTD_WRITEABLE, .size = sizeof chip,
-            .erasesize = 131072, .writesize = fault == WRONG_PAGE ? 4096 : 2048, .oobsize = 64};
+            .erasesize = 131072, .writesize = fault == WRONG_PAGE ? 4096 : 2048, .oobsize = spare_bytes};
         return 0;
     case ECCGETSTATS:
         *(struct mtd_ecc_stats *)arg = (struct mtd_ecc_stats){
@@ -102,9 +103,9 @@ static int test_ioctl(int fd, unsigned long op, void *arg) {
                (fault == LATE_BAD && programs && reads >= 48 && !*(off_t *)arg);
     case MEMREADOOB64: {
         struct mtd_oob_buf64 *oob = arg;
-        assert(oob->start < sizeof chip && oob->length == 64);
+        assert(oob->start < sizeof chip && oob->length == 1 && oob->start % 131072 <= 2048);
         unsigned char *data = (void *)(uintptr_t)oob->usr_ptr;
-        memset(data, 0xff, 64);
+        *data = 0xff;
         if (fault == MARKER && oob->start == 2048) data[0] = 0;
         return 0;
     }
@@ -190,12 +191,20 @@ static void reset(enum fault which) {
 static void gates(void) {
     memcpy(boot, "123456789", 9);
     assert(crc7(0, 9) == 0x75);
-    assert(!check_nand_profile());
+    assert(!check_nand_profile(64, 1));
     probe = PROBE PROBE;
-    assert(!check_nand_profile());
+    assert(!check_nand_profile(64, 1));
+    assert(check_nand_profile(128, 1));
+    strength = "3\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    strength = "7\n";
     probe = PROBE "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
     assert(spl_apply(BOOT_STOCK) && !reads && !erases);
     probe = "!message\n<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xff, id_device = 0xff\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0x0b, id_device = 0x12 extra\n";
     assert(spl_apply(BOOT_STOCK) && !reads && !erases);
     probe = "<14>userspace: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n";
     assert(spl_apply(BOOT_STOCK) && !reads && !erases);
@@ -204,10 +213,17 @@ static void gates(void) {
     probe = "";
     strength = NULL;
     assert(spl_apply(BOOT_STOCK) && !reads && !erases);
-    strength = "3\n";
+    strength = "1\n";
     assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    strength = "7\n3\n";
+    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    strength = "0\n";
+    assert(!check_nand_profile(64, 1) && check_nand_profile(128, 1));
+    strength = "3\n";
+    assert(!check_nand_profile(64, 1) && !check_nand_profile(128, 1));
     strength = "7\n";
-    assert(!check_nand_profile());
+    assert(!check_nand_profile(64, 1) && check_nand_profile(32, 1));
+    assert(!check_nand_profile(128, 0) && check_nand_profile(128, 1));
     probe = "<6>early probe already rotated out\n";
     assert(layout_matches());
     char *name = strstr(partitions, "uboot");
@@ -273,6 +289,46 @@ static void check_preserved(const char *path) {
     int fd = open(path, O_RDONLY);
     assert(fd >= 0 && read(fd, bytes, sizeof bytes) == 4 && !memcmp(bytes, "keep", 4) && !close(fd));
     assert(!unlink(path));
+}
+
+/* Independently grouped by the DISC kernel's (OOB, ecc_max - 1) pair.
+ * Run the physical boot writer, including the complete untouched tail. */
+static void variants(void) {
+    static const struct { unsigned spare; const char *ecc; unsigned ids[10]; } groups[] = {
+        {64, "0\n", {0xa1e5, 0xcd72}},
+        {64, "3\n", {0x0bf2, 0xba72, 0xc222, 0xc832, 0xc852, 0xe522, 0xe572}},
+        {64, "7\n", {0x2c24, 0x9ca1, 0xc226, 0xc2a6, 0xc892}},
+        {128, "3\n", {0xc952}},
+        {128, "7\n", {0x0b12, 0xa1e2, 0xc8b2, 0xc8d2, 0xe5b2, 0xe5f2}}
+    };
+    for (unsigned g = 0; g < sizeof groups / sizeof *groups; ++g) {
+        strength = groups[g].ecc;
+        spare_bytes = groups[g].spare;
+        for (unsigned i = 0; groups[g].ids[i]; ++i) {
+            unsigned id = groups[g].ids[i];
+            char line[128];
+            snprintf(line, sizeof line, "<6>ingenic-sfc: Found Supported device, "
+                     "id_manufactory = 0x%02x, id_device = 0x%02x\n", id >> 8, id & 255);
+            probe = line;
+            reset(NONE);
+            enum boot_image live;
+            assert(!spl_review(&live) && live == BOOT_STOCK);
+            if (id == 0xe5b2) {
+                assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+                continue;
+            }
+            assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
+            assert(!spl_review(&live) && live == BOOT_CUSTOM);
+            erases = 0;
+            assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
+            assert(!memcmp(chip, original, sizeof chip));
+            remove_stock();
+        }
+    }
+    assert(!rmdir("backup/SPL") && !rmdir("backup"));
+    strength = "7\n";
+    spare_bytes = 64;
+    probe = PROBE;
 }
 
 static void transactions(void) {
@@ -393,7 +449,10 @@ int main(int argc, char **argv) {
     assert(mkdtemp(dir) && !chdir(dir));
     gates();
     invalid_copies();
-    if (argc == 2) transactions();
+    if (argc == 2) {
+        variants();
+        transactions();
+    }
     assert(!chdir("/") && !rmdir(dir));
     puts(argc == 2 ? "Linux SPL guards and transactions passed" : "Linux SPL guards passed (no capture)");
     return 0;

@@ -7,12 +7,13 @@ import io
 import itertools
 import os
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_spl import Board, ERASED, MTD1, MTD3, OTA, run
+from test_spl import Board, ERASED, MTD1, MTD3, OTA, raw_step, run
 
 sys.path.insert(0, str(run.ROOT / 'rescue'))
 import rescue as r
@@ -48,11 +49,12 @@ class RescueBoard(Board):
                 return
             if cmd == 0x0b:
                 p = self.page
-                if regs[0x80] == r.PAGE:
+                col = self.cache_column()
+                if col == r.PAGE:
                     assert p % 64 < 2
                     self.fifo = iter([next(self.markers[p]) if p in self.markers else 255])
                 else:
-                    assert regs[0x80] == 0
+                    assert col == 0
                     if p >= OTA:
                         i = (p - OTA) * r.PAGE
                         value = memoryview(self.block)[i:i + r.PAGE]
@@ -64,6 +66,8 @@ class RescueBoard(Board):
                 return
             if cmd in (0x10, 0xd8):
                 assert self.enabled and (page < 64 or MTD3 <= page < OTA)
+                if cmd == 0x10:
+                    self.check_program(page)
                 self.enabled = False
                 self.changes.append((cmd, page))
                 if cmd == 0xd8:
@@ -83,12 +87,14 @@ class RescueTests(unittest.TestCase):
     def setUp(self):
         self.b = RescueBoard()
         self.rom = run.Rom(self.b)
+        boot = KERNEL.ljust(0x3e50, b'\xff') + struct.pack('<HBBH6x', r.PAGE, 0xc8, 0, 0x92)
         self.kit = r.Kit(b'', run.built_image('rescue-read'), run.built_image('rescue-write'),
-                         KERNEL + ERASED[len(KERNEL):] + ERASED * 15, KERNEL, ROOTFS,
+                         boot.ljust(r.BOOT_BLOCKS * r.BLOCK, b'\xff'), KERNEL, ROOTFS,
                          r.BLOCK, sha256(MAIN).hexdigest())
         self.session = r.Rescue(self.rom, self.kit)
         self.session.boot_hash = EMPTY
         self.session.main_prefix = sha256(MAIN).digest()
+        self.session.chip = self.b.id
         self.session.flag = run.MAIN
         self.rom.load(run.ENTRY, self.kit.writer)
         self.enterContext(patch.object(run.time, 'sleep', lambda delay: None))
@@ -111,23 +117,84 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(list(self.session.read(256, 8))[-1], ERASED)
         for command in (run.WRITE_RESCUE, run.SET, run.WRITE_CUSTOM_SPL, run.WRITE_ROOT):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
-                self.rom.step(command, 263, r.CHIP)
+                self.rom.step(command, 263, self.session.chip)
         self.assertEqual(len(self.b.changes), 6)
 
     def test_reject_out_of_bounds_or_stale_approval(self):
         for i in (0, r.BOOT + 1, r.MAIN, 0xffffffff):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
-                self.rom.step(run.WRITE_RESCUE, i, r.CHIP)
+                self.rom.step(run.WRITE_RESCUE, i, self.session.chip)
         self.rom.load(run.ENTRY, self.kit.reader)
         for i in (1, r.MAIN + 64, 0xfffffff8):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
-                self.rom.step(run.READ_RESCUE, i, r.CHIP)
+                self.rom.step(run.READ_RESCUE, i, self.session.chip)
         self.assertFalse(self.b.changes)
         self.assertNotIn(0x1f, self.b.commands)
 
+    def test_torn_boot_discovers_two_plane_nand_and_pins_readback(self):
+        self.b.id = 0xc222
+        kit = replace(self.kit, kernel=ERASED + KERNEL)
+        session = r.Rescue(self.rom, kit)
+        self.rom.load(run.ENTRY, kit.reader)
+        self.assertEqual(session.identify(), 'interrupted')
+        self.assertEqual((session.chip, session.flag), (self.b.id, run.MAIN))
+        self.rom.load(run.ENTRY, kit.writer)
+        session.write(1, EMPTY)
+        self.assertEqual(self.b.changes, [(0xd8, MTD3 + 64), (0x10, MTD3 + 64)])
+        self.rom.load(run.ENTRY, kit.reader)
+        self.assertEqual(list(session.read(0, r.BATCH))[1], kit.target(1))
+        self.b.id = 0xc892
+        with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
+            session.read_boot()
+
+    def test_unknown_nand_cannot_start_rescue(self):
+        self.rom.load(run.ENTRY, self.kit.reader)
+        session = r.Rescue(self.rom, self.kit)
+        for chip in (0, 0xffff, 0x1234):
+            self.b.id = chip
+            with self.subTest(chip=chip), self.assertRaisesRegex(RuntimeError, 'unsupported'):
+                session.identify()
+        self.assertFalse(self.b.changes)
+        self.assertNotIn(0x1f, self.b.commands)
+
+    def test_changed_chip_and_missing_expected_id_cannot_arm_erase(self):
+        session = r.Rescue(self.rom, self.kit)
+        self.rom.load(run.ENTRY, self.kit.reader)
+        session.identify()
+        self.b.id = 0xc8b2  # Supported, but not the device that passed preflight.
+        self.rom.load(run.ENTRY, self.kit.writer)
+        with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
+            session.write(0, EMPTY)
+        for chip in (0, 0xffff, 0x1234):
+            with self.subTest(chip=chip), self.assertRaisesRegex(RuntimeError, 'unsupported'):
+                self.rom.step(run.WRITE_RESCUE, 0, chip)
+
+        # Bypass the host guard with a valid approval still in SRAM. Discovery
+        # must not be a wildcard for writes or reads of other boot batches.
+        for command, index in ((run.WRITE_RESCUE, 0), (run.READ_RESCUE, r.BOOT + r.BATCH)):
+            if command == run.READ_RESCUE:
+                self.rom.load(run.ENTRY, self.kit.reader)
+            reply = raw_step(self.rom, command, index, 0)
+            self.assertEqual(reply.erased, 0)
+            self.assertNotEqual(reply.error, 0)
+        self.assertFalse(self.b.changes)
+        self.assertNotIn(0x1f, self.b.commands)
+
+    def test_missing_factory_entry_stops_torn_restore_before_recovery_writes(self):
+        self.b.id = 0xe5b2
+        session = r.Rescue(self.rom, self.kit)
+        with self.assertRaisesRegex(RuntimeError, 'factory SPL has no NAND entry for e5b2'):
+            session.restore(True)
+        self.assertFalse(self.b.changes)
+        self.assertNotIn(0x1f, self.b.commands)
+        # This is a boot restriction, not a ban on Recovery I/O.
+        self.rom.load(run.ENTRY, self.kit.writer)
+        session.write(0, EMPTY)
+        self.assertEqual(self.b.changes, [(0xd8, MTD3), (0x10, MTD3)])
+
     def test_no_unlock_on_device_identity_or_block_faults(self):
         b = self.b
-        for key, value, reason in [('id', 0xc222, 'unsupported'),
+        for key, value, reason in [('id', 0x1234, 'unsupported'),
                                    ('block', run.record(run.BACKUP), 'flag or chip changed'),
                                    ('block', run.record(run.RECOVERY)[:-1] + b'X', 'unrecognized'),
                                    ('markers', {OTA+1: iter([255, 0])}, 'inconsistent'),
@@ -224,6 +291,9 @@ class RescueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'button not held'):
             self.session.write(r.BOOT, EMPTY)
         self.b.keys = itertools.repeat(run.PLAY)
+        with patch.object(self.b, 'id', 0xe5b2), patch.object(self.session, 'chip', 0xe5b2):
+            with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
+                self.session.write(r.BOOT, EMPTY)
         self.b.pages[MTD1-1] = bytes(r.PAGE)
         with self.assertRaisesRegex(RuntimeError, 'boot changed.*erase_attempted=0'):
             self.session.write(r.BOOT, EMPTY)
@@ -257,9 +327,13 @@ class PackageTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'package file|SHA256SUMS'):
                     r.verify(root)
             manifest.write_text(''.join(rows))
-            (root / r.WRITER).write_bytes(b'corrupt')
-            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
-                r.verify(root)
+            for name in ('spl/nand_profiles.h', r.WRITER):
+                path = root / name
+                original = path.read_bytes()
+                path.write_bytes(b'corrupt')
+                with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                    r.verify(root)
+                path.write_bytes(original)
 
     def test_wrong_cpu_and_multiple_devices_rejected_before_ddr(self):
         with patch.object(run.usb.core, 'find', return_value=[object(), object()]):

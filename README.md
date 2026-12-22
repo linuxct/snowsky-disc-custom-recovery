@@ -16,6 +16,8 @@ Install firmware and make or restore backups on the SNOWSKY DISC, even when Main
 
 **Optional:** Choose **Install Custom SPL** to open SDCR by holding **PLAY** during a cold boot. Leave PLAY released for MainOS. This changes the bootloader. **Losing power during this write can prevent startup.** Never flash `custom-spl-patch.bin` directly.
 
+SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the XT26G02C (`0b12`). The selector patch leaves FiiO’s NAND code intact. The verified factory SPL recognizes 20 of those chips, not `e5b2`. SDCR and USB rescue refuse to write that SPL on `e5b2`. If SDCR needs a fresh NAND ID, reboot into Recovery and try again.
+
 ## Firmware and backups
 
 - **Install** selects a trusted MainOS `.squashfs`. If you already chose firmware in the applet, SDCR starts that install automatically. If it stops, choose **Retry**, **Choose image** or **Restore**.
@@ -27,7 +29,7 @@ Install firmware and make or restore backups on the SNOWSKY DISC, even when Main
 
 Use a computer if the DISC won't boot after a bootloader or Recovery write. **This restores the factory SPL, Recovery kernel and Recovery filesystem only.** It does not repair MainOS, erase userdata or clear a pending update.
 
-> Experimental. USB rescue is limited to the supported DISC layout and C892 NAND. Unknown boot images, bad blocks or an unverified device stop the restore. Don't bypass these checks.
+> Experimental. Only `c892` has been tested on hardware. Unknown chips, unrecognized boot images or bad blocks stop the restore. Don't bypass these checks.
 
 1. Download **`sdcr-rescue.zip`** and **`sdcr-rescue.zip.sha256`** together from the [installer release](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases) or [SDCR release](https://github.com/linuxct/snowsky-disc-custom-recovery/releases). Compare the ZIP's SHA-256 with the published checksum. Extract the **whole** ZIP, including `.build`, to a new folder.
 2. Power off, hold **VOL−**, connect a USB data cable to the computer, then release VOL−. The screen stays dark in mask ROM. Disconnect other DISC players.

@@ -6,6 +6,7 @@ import errno
 import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import struct
 import sys
@@ -24,12 +25,18 @@ DDR = ROOT.parent / 'diskos/flash/disc_spl_lpddr3.bin'
 DDR_SHA = '907f4c924d5d5a733e532cd07efec58f24baa566f104ab058f59686808579fb9'
 BASE, ENTRY, SNAPSHOT = 0xb2401000, 0xb2401800, 0xa0a00000
 BLOCK = stock.BLOCK
+# Use the same ID allowlist as the probes, including in the extracted rescue kit.
+CHIPS = frozenset(int(chip, 16) for chip in re.findall(
+    r'^NAND\((0x[0-9a-f]{4}),', Path(__file__).with_name('nand_profiles.h').read_text(encoding='utf-8'), re.M))
+if len(CHIPS) != 21 or 0 in CHIPS or 0xffff in CHIPS:
+    raise ValueError('Invalid DISC NAND profile table')
 BOOT_DATA = 0xa0400000
 READ_BOOT, WRITE_CUSTOM_SPL = 0x3044544d, 0x59414c50
 REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
 READ_ROOT, WRITE_ROOT = 0x52454352, 0x52454357
 READ_RESCUE, WRITE_RESCUE = 0x52534352, 0x52534357
+RESCUE_BOOT = 264
 STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1,
               READ_RESCUE: 0.12, WRITE_RESCUE: 0.25}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
@@ -153,13 +160,19 @@ class Rom:
               'Power off before the next test.')
 
     def step(self, command, expected=0, chip=0):
+        # A torn boot block has no usable layout for INSPECT. Only the first
+        # rescue boot batch can discover the ID without requiring that layout.
+        if chip not in CHIPS and not (chip == 0 and (
+                command in (SAMPLE, INSPECT, READ_BOOT, LOAD, AUTO) or
+                (command == READ_RESCUE and expected == RESCUE_BOOT))):
+            raise RuntimeError(f'Refusing missing or unsupported NAND ID: {chip:#06x}')
         nonce = secrets.randbits(32)
         args = nonce, command, expected, chip
         self.load(BASE, MESSAGE.pack(REQUEST, *args, *([0] * 8), b''))
         try:
             self.control(4, ENTRY)
             # Stock block zero also verifies the entire 2 MiB tail before erase.
-            delay = 2 if command == WRITE_RESCUE and expected == 264 else STEP_DELAY.get(command, 0.25)
+            delay = 2 if command == WRITE_RESCUE and expected == RESCUE_BOOT else STEP_DELAY.get(command, 0.25)
             time.sleep(delay)
             reply = MESSAGE.unpack(self.read(BASE, MESSAGE.size))
         except usb.core.USBError as exc:
@@ -176,6 +189,11 @@ class Rom:
             if command in (READ_ROOT, WRITE_ROOT, READ_RESCUE, WRITE_RESCUE) and r.error == 28:
                 why += f' at page {r.bouncing >> 8} C0={r.bouncing & 255:#04x}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
+        if command != SAMPLE:  # GPIO-only samples never access NAND.
+            if r.chip not in CHIPS:
+                raise RuntimeError(f'SPL returned unsupported NAND ID: {r.chip:#06x}')
+            if chip and r.chip != chip:
+                raise RuntimeError(f'NAND changed from {chip:04x} to {r.chip:04x}')
         if command == WRITE_CUSTOM_SPL and r.erased != 1:
             raise RuntimeError('Missing mtd0 erase acknowledgement')
         if command in (BOOT, AUTO):
@@ -199,7 +217,7 @@ def describe(r):
           f'unstable={r.bouncing:04x} RAM={selected}', flush=True)
 
 
-def watch(rom, flag, action=None):
+def watch(rom, flag, action=None, chip=0):
     # One result requires eight agreeing GPIO reads. A write or kernel
     # handoff also needs a sustained release and hold across USB polls.
     required = 4 if action else 1
@@ -208,7 +226,7 @@ def watch(rom, flag, action=None):
     print('Release all buttons, then ' + (f'hold the ▷ button alone to {action}.' if action else
           'press and release ▷, VOL+ and VOL- individually. Ctrl+C stops.'), flush=True)
     while time.monotonic() < deadline:
-        r = rom.step(SAMPLE, flag)
+        r = rom.step(SAMPLE, flag, chip)
         state = (r.held, r.bouncing, r.pe >> 31)
         if state != previous:
             describe(r)
@@ -254,7 +272,7 @@ def set_recovery(rom, before, backup):
     if input('Type SET RECOVERY to arm: ') != 'SET RECOVERY':
         print('Cancelled. No write requested.')
         return
-    watch(rom, before.flag, 'write mtd5')
+    watch(rom, before.flag, 'write mtd5', before.chip)
     print('Keep ▷ held and USB connected until verification finishes.', flush=True)
     rom.install_probe('set-recovery')
     try:
@@ -262,7 +280,7 @@ def set_recovery(rom, before, backup):
         if result.chip != before.chip or result.flag != RECOVERY:
             raise RuntimeError('Wrong chip or flag after SET')
         rom.install_probe('probe')
-        after = rom.step(INSPECT)
+        after = rom.step(INSPECT, chip=before.chip)
         if (after.chip != before.chip or after.flag != RECOVERY or
                 rom.read(SNAPSHOT, BLOCK) != record(RECOVERY)):
             raise RuntimeError('Independent mtd5 readback failed')
@@ -272,11 +290,9 @@ def set_recovery(rom, before, backup):
     print(f'Verified mtd5: ota:kernel2 (erase_attempted={result.erased}). Next boot: recovery.')
 
 
-def read_mtd0(rom):
+def read_mtd0(rom, chip=0):
     rom.install_probe('check-spl')
-    result = rom.step(READ_BOOT)
-    if result.chip != 0xc892:
-        raise RuntimeError('Expected C892 NAND')
+    result = rom.step(READ_BOOT, chip=chip)
     data = b''.join(rom.read(BOOT_DATA + start, BLOCK)
                     for start in range(0, factory.MTD0_SIZE, BLOCK))
     digest = hashlib.sha256(data).hexdigest()
@@ -286,6 +302,16 @@ def read_mtd0(rom):
         raise RuntimeError('Unknown mtd0 image; no automatic write or recovery')
     factory.check_crcs(data)
     return result, data, digest
+
+
+def require_boot_support(image, chip):
+    # The verified 2.73 FiiO SPL's own NAND table is narrower than Linux's.
+    # A probe being able to program a chip doesn't mean the SPL can boot it.
+    table = memoryview(image)[0x3e50:factory.BODY.stop]
+    for page, vendor, _, device in struct.iter_unpack('<HBBH6x', table):
+        if page == 2048 and vendor == chip >> 8 and device == (chip & 255):
+            return
+    raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}; refusing boot block write')
 
 
 def install_custom_spl(rom, rescue):
@@ -298,6 +324,7 @@ def install_custom_spl(rom, rescue):
         return
     if before.flag == RECOVERY:
         raise RuntimeError('Pending recovery; no mtd0 change')
+    require_boot_support(original, before.chip)
     stock.verify_bundle(rescue, original)
     candidate = factory.patch(original, factory.SELECTOR.read_bytes())
     print('Verified rescue bundle and candidate. This replaces physical NAND block 0.\n'
@@ -305,7 +332,7 @@ def install_custom_spl(rom, rescue):
     if input('Type INSTALL CUSTOM SPL to arm: ') != 'INSTALL CUSTOM SPL':
         print('Cancelled. No write requested.')
         return
-    watch(rom, before.flag, 'install the Custom SPL')
+    watch(rom, before.flag, 'install the Custom SPL', before.chip)
     print('Keep ▷ held and USB connected through verification.', flush=True)
     rom.install_probe('install-custom-spl')
     try:
@@ -313,9 +340,9 @@ def install_custom_spl(rom, rescue):
         if (result.chip, result.flag) != (before.chip, before.flag):
             raise RuntimeError('Chip or flag changed during install')
         print('Block 0 verified on device. Reloading read-only probe.', flush=True)
-        after, actual, _ = read_mtd0(rom)
-        if after.flag != before.flag or actual != candidate:
-            raise RuntimeError('Independent physical mtd0 or flag verification failed')
+        after, actual, _ = read_mtd0(rom, before.chip)
+        if (after.chip, after.flag) != (before.chip, before.flag) or actual != candidate:
+            raise RuntimeError('Independent physical mtd0, NAND or flag verification failed')
     except (OSError, RuntimeError, ValueError, KeyboardInterrupt):
         print('STOP: mtd0 installation not confirmed. Keep USB connected; do not retry '
               'or boot normally until the flash state is known.', file=sys.stderr)
@@ -334,7 +361,7 @@ def boot_recovery(rom):
     print(f'mtd3 in RAM: {IMAGE_BYTES} bytes SHA-256={digest.hexdigest()}')
     if digest.hexdigest() != KERNEL_SHA:
         raise RuntimeError('Not the expected DISC 2.73 recovery kernel. No jump requested.')
-    watch(rom, before.flag, 'boot recovery from RAM')
+    watch(rom, before.flag, 'boot recovery from RAM', before.chip)
     print('Keep PLAY held for one more second. Look for RAM with a changing bar.', flush=True)
     rom.step(BOOT, before.flag, before.chip)
     print('No ROM reply. Only the RAM screen with a changing bar confirms Linux started.')
@@ -376,7 +403,7 @@ def run(rom, args):
     if args.set_recovery:
         set_recovery(rom, before, args.set_recovery)
     else:
-        watch(rom, before.flag)
+        watch(rom, before.flag, chip=before.chip)
 
 
 def boot_ui(rom, test):
@@ -418,9 +445,9 @@ def main():
     mode.add_argument('--boot-recovery', action='store_true',
                       help='hold PLAY for Recovery 2.73 in RAM, read-only with no updater; remove SD first')
     mode.add_argument('--check-spl', action='store_true',
-                      help='read and verify physical mtd0 on the C892 DISC; no writes')
+                      help='read and verify physical mtd0 on a supported DISC; no writes')
     mode.add_argument('--install-custom-spl', type=Path, metavar='RESCUE_DIR',
-                      help='install the verified Custom SPL on stock C892 NAND after confirmation')
+                      help='install the verified Custom SPL on a supported stock DISC after confirmation')
     mode.add_argument('--set-recovery', type=Path, metavar='NEW_BACKUP_FILE',
                       help='arm a persistent mtd5 change after backup, confirmation and a ▷ hold')
     args = parser.parse_args()

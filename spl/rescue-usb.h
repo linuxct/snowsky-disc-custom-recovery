@@ -12,10 +12,10 @@ _Static_assert(MAIN_START == 16 && MAIN_COUNT == 64 && READ_BATCH == 8, "rescue 
 
 #ifdef READ_RESCUE
 #define RESCUE_CMD 0x52534352u
-static int rescue_read(u32 index) {
+static int rescue_read(const struct chip *chip, u32 index) {
     if (index % READ_BATCH || index >= MAIN_INDEX + MAIN_COUNT) return BAD_REQUEST;
     u32 block = index < PAIR_COUNT ? KERNEL_START + index : index - BOOT_INDEX;
-    int err = read_blocks(block, READ_BATCH, READBACK);
+    int err = read_blocks(chip, block, READ_BATCH, READBACK);
     if (!err && M->pb && index >= BOOT_INDEX) return index < MAIN_INDEX ? BOOT_ECC : RESCUE_MAIN;
     return err;
 }
@@ -26,13 +26,14 @@ static int erased(const u32 *data, u32 words) {
     return 1;
 }
 
-static int rescue_write(u32 index, u32 protection) {
+static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
     if (index > BOOT_INDEX || index != APPROVAL->index || ~index != APPROVAL->inverse)
         return BAD_REQUEST;
     if (M->flag != APPROVAL->flag) return CHANGED;
     if (same(APPROVAL->before, APPROVAL->after, 32) || !matches(INCOMING, APPROVAL->after))
         return RECOVERY_DATA;
     int boot = index == BOOT_INDEX;
+    if (boot && chip->id == DISC_KERNEL_ONLY_ID) return CHIP;
     if (boot && (!same(APPROVAL->after, stock_block, 32) ||
                  !same(APPROVAL->before, APPROVAL->boot, 32))) return RESCUE_BOOT;
     if (boot && (M->held != PLAY || M->bouncing)) return BUTTON;
@@ -40,7 +41,7 @@ static int rescue_write(u32 index, u32 protection) {
     /* Bind every erase to the preflighted physical block zero. The host
      * validates a torn SPL against the two known page streams and hashes
      * the complete MainOS uImage. Recheck its first block on the player. */
-    int err = read_boot(BOOT_DATA, boot ? BOOT_BLOCKS : 1);
+    int err = read_boot(chip, BOOT_DATA, boot ? BOOT_BLOCKS : 1);
     if (err) return err;
     if (!matches(BOOT_DATA, APPROVAL->boot)) return RESCUE_BOOT;
     if (boot && !erased(BOOT_DATA + BLOCK / 4, (BOOT_BLOCKS - 1) * (BLOCK / 4)))
@@ -49,7 +50,7 @@ static int rescue_write(u32 index, u32 protection) {
         /* An interrupted approved program ends before the layout page.
          * Never substitute an alternative partition table. */
         if (!erased(BOOT_DATA + 0x5800 / 4, (BLOCK - 0x5800) / 4)) return LAYOUT;
-        err = read_blocks(MAIN_START, 1, SNAPSHOT);
+        err = read_blocks(chip, MAIN_START, 1, SNAPSHOT);
         if (err) return err;
         if (M->pb || SNAPSHOT[0] != 0x56190527u || !matches(SNAPSHOT, APPROVAL->main_prefix))
             return RESCUE_MAIN;
@@ -57,20 +58,27 @@ static int rescue_write(u32 index, u32 protection) {
     if (boot) {
         sample();
         if (M->held != PLAY || M->bouncing) return BUTTON;
-        return write_verified(0, protection);
+        return write_verified(chip, 0, protection);
     }
     u32 block = KERNEL_START + index;
-    err = read_blocks(block, 1, READBACK);
+    err = read_blocks(chip, block, 1, READBACK);
     if (err) return err;
     if (!matches(READBACK, APPROVAL->before)) return RECOVERY_CHANGED;
-    return write_verified(block, protection);
+    return write_verified(chip, block, protection);
 }
 #endif
 
-static int rescue_io(u32 protection) {
-    if (M->expected_id != M->id) return BAD_REQUEST;
+static int rescue_io(const struct chip *chip, u32 protection) {
+#ifdef READ_RESCUE
+    /* Only the first read-only boot batch may discover the chip. This
+     * cannot use INSPECT: a torn boot block can lack its layout page. */
+    if (M->expected_id != chip->id && (M->expected_id || M->expected != BOOT_INDEX))
+        return BAD_REQUEST;
+#else
+    if (M->expected_id != chip->id) return BAD_REQUEST;
+#endif
     if (!(protection & A0_PROTECT)) return UNPROTECTED;
-    int err = read_blocks(OTA_BLOCK, 1, SNAPSHOT);
+    int err = read_blocks(chip, OTA_BLOCK, 1, SNAPSHOT);
     if (err) return err;
     if (M->pb) return ECC;
     /* Even pending Recovery must be the exact full record, not a prefix.
@@ -80,8 +88,8 @@ static int rescue_io(u32 protection) {
     else if (exact_record(RECOVERY)) M->flag = RECOVERY;
     else return RECORD;
 #ifdef READ_RESCUE
-    return rescue_read(M->expected);
+    return rescue_read(chip, M->expected);
 #else
-    return rescue_write(M->expected, protection);
+    return rescue_write(chip, M->expected, protection);
 #endif
 }

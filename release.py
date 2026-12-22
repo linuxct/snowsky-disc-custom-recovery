@@ -48,6 +48,7 @@ def stage(directory, stock):
                     f'OTA_URL={source["url"]}\nOTA_SHA256={source["ota_sha"]}\n'
                     f'STOCK_RECOVERY_SHA256={stock_sha}\nSTOCK_RECOVERY_SIZE={stock.stat().st_size}\n'
                     f'RECOVERY_KERNEL_SHA256={source["kernel_sha"]}\nSDCR_KERNEL_SHA256={kernel_sha}\n'
+                    f'NAND_PROFILES_SHA256={digest(Path("spl/nand_profiles.h"))}\n'
                     f'SPL_SOURCE={source["spl_source"]}\nSTOCK_SPL_SHA256={factory.STOCK_SHA}\n'
                     f'CUSTOM_SPL_SHA256={factory.PATCHED_SHA}\nSELECTOR_SHA256={SELECTOR_SHA}\n'
                     f'SELECTOR_OFFSET={factory.START:#x}\nSELECTOR_SIZE={len(selector)}\n')

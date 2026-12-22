@@ -3,11 +3,11 @@ SHELL := /bin/bash
 CROSS ?= mipsel-linux-gnu-
 CC := $(CROSS)gcc
 
-# discfw's chip table, bare-metal X2000 SFC driver and SHA-256 (GPL-3.0-or-later).
+# discfw's bare-metal X2000 SFC driver and SHA-256 (GPL-3.0-or-later).
 # No upstream partition writer or flash plan is linked.
 SPL_DIR := .build/spl
 SPL_REV := 6814410c44c3afe196f425423ab88cd6cff622df
-SPL_DRIVER := $(addprefix $(SPL_DIR)/,nand.h chips.h sfc.c)
+SPL_DRIVER := $(addprefix $(SPL_DIR)/,nand.h sfc.c)
 SPL_HASH := $(addprefix $(SPL_DIR)/,sha256.h sha256.c)
 SPL_FLAGS := -EL -march=mips32r2 -mabi=32 -msoft-float -G0 -mno-abicalls -fno-pic \
              -ffreestanding -fno-builtin -nostdlib -fno-stack-protector -static \
@@ -25,7 +25,6 @@ spl-env:
 	uv pip install --python .build/spl-env/bin/python pyusb==1.3.1 unicorn==2.1.4
 
 $(SPL_DIR)/nand.h: SHA := 9983fcd03dd4c546957bf1f437b82f45898021243a43087881fe195c2afc3b0f
-$(SPL_DIR)/chips.h: SHA := 497dd28dca8e3a0ffbf778f4bd6fed7f631b3b5879cfe88b4bcb574feb8cfe12
 $(SPL_DIR)/sfc.c: SHA := 707a27ef62909c74087730b0dbfa5c83b8d8c49f446b0b1d5e30717d4bf4b2e8
 $(SPL_DIR)/sha256.h: SHA := dacea07a729f4114fb1078284ec7f3e37bb60d920ee9273468d9a5ce54b25240
 $(SPL_DIR)/sha256.c: SHA := 1b7b474fbb8c34fe875b9f4e49e1aee5452d933d2b874ed7ce3fd35dbd2144ac
@@ -33,6 +32,12 @@ $(SPL_DRIVER) $(SPL_HASH): Makefile
 	mkdir -p $(@D)
 	curl -fsSL https://raw.githubusercontent.com/olegantonyan/discfw/$(SPL_REV)/flasher-app/writer/$(@F) -o $@
 	echo '$(SHA)  $@' | sha256sum -c -
+
+# nand_program supplies the column in ARG0; the upstream PROGRAM LOAD
+# descriptor selects ARG2 (feature address), dropping the plane bit.
+$(SPL_DIR)/disc-sfc.c: $(SPL_DIR)/sfc.c Makefile
+	sed 's/cdt(9, CDT_LINK(0, 2, 0)/cdt(9, CDT_LINK(0, 0, 0)/' $< > $@
+	grep -Fq 'cdt(9, CDT_LINK(0, 0, 0), CDT_XFER(2, 0, 1, 0x02)' $@
 
 $(SPL_DIR)/set-recovery.bin: SPL_VARIANT := -DSET_RECOVERY
 $(SPL_DIR)/boot-recovery.bin: SPL_VARIANT := -DBOOT_RECOVERY
@@ -71,7 +76,7 @@ rescue-probes: $(RESCUE_USB)
 rescue-test: rescue-probes
 	$(SPL_PYTHON) tests/test_rescue.py
 
-$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld Makefile $(SPL_DRIVER)
+$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
 	if [[ ! '$(@F)' =~ ^(set-recovery|install-custom-spl|write-recovery|rescue-write)\.bin$$ ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
