@@ -105,7 +105,9 @@ jobs:
     if: github.event_name != 'pull_request' && github.repository == 'linuxct/snowsky-disc-custom-recovery' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
     strategy:
       matrix:
-        os: [macos-latest, windows-latest]
+        # The launcher is shell + Python. Keep native macOS verification
+        # off the capacity-constrained macos-latest (arm64) pool.
+        os: [macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
