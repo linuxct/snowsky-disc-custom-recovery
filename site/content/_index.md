@@ -75,7 +75,7 @@ That's it! You now have a custom recovery installed, without having modified Mai
 
 ### Optional: Installing the custom SPL {#custom-spl}
 
-> **Before modifying the SPL**, I'd recommend having a computer nearby with the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) already downloaded, verified and extracted, just in case.
+> **Before modifying the SPL**, have a computer nearby with the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) already downloaded, verified and extracted, in case you need it.
 
 If you want to be able to access recovery regardless of whether your installed firmware supports FiiO applets, or even boots at all:
 
