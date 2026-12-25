@@ -1,0 +1,25 @@
+baseURL = 'https://linuxct.github.io/snowsky-disc-custom-recovery/'
+title = 'Snowsky Disc Custom Recovery'
+locale = 'en'
+disableKinds = ['taxonomy', 'term', 'section', 'rss', '404']
+
+[params]
+  repository = 'https://github.com/linuxct/snowsky-disc-custom-recovery'
+  description = 'Install firmware and make or restore backups on the Snowsky Disc, even when MainOS won’t start.'
+  favicon = 'icon.svg'
+  images = ['recovery.png']
+
+[markup.goldmark.extensions]
+  typographer = false
+
+[[module.imports]]
+  path = 'github.com/janraasch/hugo-bearblog'
+
+[[module.mounts]]
+  source = 'static'
+  target = 'static'
+
+[[module.mounts]]
+  source = '../assets'
+  target = 'static'
+  files = ['icon.svg', 'logo.svg']

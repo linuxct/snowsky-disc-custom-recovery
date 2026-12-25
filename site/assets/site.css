@@ -1,0 +1,188 @@
+@font-face {
+  font-family: Nunito;
+  src: url('fonts/nunito.woff2') format('woff2');
+  font-weight: 200 1000;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --width: 70rem;
+  --font-main: Nunito, system-ui, sans-serif;
+  --font-secondary: var(--font-main);
+  --background-color: #050912;
+  --heading-color: #f7faff;
+  --text-color: #c5d0df;
+  --link-color: #43f4b0;
+  --muted: #9babbe;
+  --rule: #233041;
+  --action: #ffc04b;
+  scroll-padding-top: 2rem;
+}
+
+body { padding: 0 clamp(1.25rem, 5vw, 4rem); }
+a { text-underline-offset: .22em; }
+a:focus-visible { outline: 2px solid var(--action); outline-offset: 5px; }
+svg {
+  width: 1.15em;
+  height: 1.15em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+header, footer, header nav, .brand, header nav a, .actions, .actions a, .byline {
+  display: flex;
+  align-items: center;
+}
+header, footer { justify-content: space-between; padding: 1.25rem 0; }
+header { border-bottom: 1px solid var(--rule); }
+header nav { gap: clamp(1rem, 3vw, 2.25rem); }
+header nav a, footer a { color: var(--text-color); font-weight: 700; }
+header nav a { gap: .35rem; margin: 0; }
+header svg { width: .9em; color: var(--link-color); }
+header a:hover, footer a:hover, aside a:hover { color: var(--link-color); }
+
+.cover {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  align-items: center;
+  gap: 1rem;
+  padding: clamp(2.5rem, 5vw, 4rem) 0;
+  border-bottom: 1px solid var(--rule);
+}
+.byline { gap: .65rem; color: var(--muted); font-weight: 650; }
+.byline a {
+  border: 1px solid #185a49;
+  background: #0a251f;
+  border-radius: 2em;
+  padding: .18rem .72rem;
+  font-size: .9rem;
+  font-weight: 800;
+  margin-right: .25rem;
+}
+h1 {
+  margin: 1.25rem 0 2rem;
+  font-size: clamp(2.8rem, 5.75vw, 4.6rem);
+  line-height: 1.03;
+  font-weight: 850;
+  letter-spacing: -.047em;
+  text-wrap: balance;
+}
+.actions { gap: 1.65rem; flex-wrap: wrap; }
+.actions a { gap: .55rem; font-weight: 800; color: var(--heading-color); }
+.actions a:first-child {
+  border-radius: 3em;
+  color: #14100a;
+  background: var(--action);
+  padding: .8rem 1.4rem;
+}
+.actions a:first-child:hover { text-decoration: none; background: #ffd383; }
+.actions a:last-child svg { color: var(--action); }
+
+/* The center label of the record is the actual 360 × 360 menu. */
+.record {
+  width: 92%;
+  max-width: 26rem;
+  aspect-ratio: 1;
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, #070a1280 0 1px, transparent 1.4px 3px),
+    conic-gradient(from 25deg, #0d111c, #374a57 7%, #151f2a 13%, #0c111c 23%,
+      #263641 32%, #63978c 37%, #293842 40%, #0d121c 49%, #344853 57%,
+      #141b27 66%, #0c111c 72%, #354e56 83%, #75ae9c 87%, #1b2b34 92%, #0d111c);
+  box-shadow: inset 0 0 0 1px #b1f6ef52, inset 0 0 0 5px #090f17,
+    inset 0 0 0 6px #b1f6ef30, 0 0 6rem #20cc9e1a, 0 1rem 2rem #0008;
+}
+.record img {
+  width: 76%;
+  height: auto;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #526275, 0 0 0 8px #090e16, 0 0 0 9px #72899366;
+}
+
+.guide {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 44rem);
+  gap: clamp(2rem, 7vw, 6rem);
+  padding: 3.5rem 0;
+}
+aside { position: sticky; top: 2rem; align-self: start; }
+aside h2 {
+  color: var(--link-color);
+  font-size: .8rem;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  margin: .4rem 0 1.15rem;
+}
+aside ul { list-style: none; padding: 0; margin: 0; }
+aside a {
+  display: block;
+  border-left: 2px solid var(--rule);
+  padding: .55rem 0 .55rem 1.15rem;
+  color: var(--text-color);
+  line-height: 1.4;
+  font-weight: 650;
+}
+aside ul ul a { color: var(--muted); font-size: .94rem; padding-left: 2.2rem; }
+aside a:hover { border-color: currentColor; text-decoration: none; }
+article { font-size: 1.145rem; line-height: 1.72; overflow-wrap: anywhere; }
+article > p:first-child { margin-top: 0; font-size: 1.35rem; font-weight: 750; color: white; }
+article h2, article h3 { line-height: 1.2; text-wrap: balance; letter-spacing: -.025em; }
+article h2 {
+  border-top: 1px solid var(--rule);
+  margin: 2.6rem 0 1.5rem;
+  padding-top: 2.5rem;
+  font-size: clamp(1.8rem, 3vw, 2.25rem);
+  font-weight: 825;
+}
+article h3 { margin: 2.3rem 0 1rem; font-size: 1.55rem; }
+article a { text-decoration: underline; text-decoration-color: #25735e; }
+article a:hover { text-decoration-color: currentColor; }
+article ul, article ol { padding-left: 1.5em; }
+article li { margin: .65em 0; padding-left: .35em; }
+article li::marker { color: var(--link-color); font-weight: 850; }
+article ol li::marker { color: var(--action); }
+article code { color: var(--link-color); background: #11242c; padding: .1em .3em; font-size: .9em; }
+article blockquote {
+  margin: 1.8rem 0;
+  color: var(--text-color);
+  background: #1b1917;
+  border-left: 3px solid var(--action);
+  border-radius: 0 .65rem .65rem 0;
+  padding: 1rem 1.4rem;
+  font-style: normal;
+}
+blockquote strong { color: var(--action); }
+blockquote p { margin: 0; }
+footer { border-top: 1px solid var(--rule); }
+
+@media (max-width: 60rem) {
+  .guide { display: block; max-width: 44rem; margin: auto; }
+  aside { display: none; }
+  .actions { gap: 1rem; font-size: .95rem; }
+}
+@media (max-width: 46rem) {
+  header { padding: 1rem 0; font-size: .9rem; }
+  .brand { width: 7.5rem; }
+  .brand img { width: 71%; height: auto; }
+  .brand img:first-child { width: 29%; }
+  header nav a:first-child { display: none; }
+  .cover { grid-template-columns: 1fr; text-align: center; gap: 2.25rem; }
+  .byline, .actions { justify-content: center; }
+  .byline { font-size: .9rem; }
+  h1 { font-size: clamp(2rem, 10.1vw, 3.35rem); margin: 1rem 0 1.5rem; }
+  .actions a:first-child { padding: .75rem 1rem; }
+  .record { width: min(81vw, 21rem); }
+  .guide { padding: 2rem 0; }
+  article { font-size: 1.065rem; }
+}
+@media (max-width: 24rem) {
+  header nav a:nth-child(2) { display: none; }
+  .actions { gap: .75rem; font-size: .875rem; }
+}

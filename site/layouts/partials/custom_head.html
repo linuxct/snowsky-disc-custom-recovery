@@ -1,0 +1,6 @@
+<link rel="canonical" href="{{ .Permalink }}">
+<meta name="theme-color" content="#050912">
+<link rel="preload" href="{{ "fonts/nunito.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
+{{ with resources.Get "site.css" | minify | fingerprint }}
+<link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">
+{{ end }}
