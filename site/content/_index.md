@@ -8,7 +8,9 @@ version = "v0.1.0"
 
 I've been working on a recovery mechanism that runs independently from the operating system/firmware installed on your Disc's. The way it works is that it replaces the kernel2 and rootfs2 (mtd3 and mtd4) with a custom recovery implementation that resembles those from Android, like CWM and TWRP. 
 
-The recovery is able to run independently from the installed OS (MainOS/mtd1 and mtd2) because it adds a button hook into the device's SPL, **allowing you to get back into the recovery just by pressing the Play/Pause button while restarting the Disc**, **even if all goes wrong on the installed OS on the Disc**. (note: installing the SPL patch is entirely optional. Without it, you can still access recovery through the Custom Firmware Installer applet or any other mechanism that instructs the Disc to reboot into recovery.).
+The recovery is able to run independently from the installed OS (MainOS/mtd1 and mtd2) because it adds a button hook into the device's SPL, **allowing you to get back into the recovery just by pressing the Play/Pause button while restarting the Disc**, **even if all goes wrong on the installed OS on the Disc**.
+
+**Note:** Installing the SPL patch is entirely optional. Without it, you can still access recovery through the Custom Firmware Installer applet or any other mechanism that instructs the Disc to reboot into recovery.
 
 ## Why? / What problems does it intend to solve? {#why}
 
