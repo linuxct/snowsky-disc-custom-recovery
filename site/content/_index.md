@@ -60,7 +60,7 @@ Running the script will allow you to restore the original bootloader and recover
 
 I've updated my Custom Firmware Installer applet (v0.4.0) to include SDCR, so **you don't need a computer or any additional flashing tools to install it**.
 
-> **SDCR is still in testing.** I vibecoded this project, and it can write to some rather sensitive parts of your Disc, including Recovery and the bootloader. Before you try it, please have the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) downloaded, verified and extracted on a computer nearby.
+> **SDCR is still in testing.** I vibecoded this project, and it can write to some rather sensitive parts of your Disc, including Recovery and the bootloader. Installing the recovery itself should be safe, but installing the custom SPL is risky as it can render your device unbootable. If you wish to install it, please have the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) downloaded, verified and extracted on a computer nearby.
 
 This is the first public release. I've tested it extensively on my own Disc, but I haven't been able to test every NAND variant. If you're up for trying it, I'd really appreciate it if you could [report any issues on GitHub](https://github.com/linuxct/snowsky-disc-custom-recovery/issues). If SDCR refuses an operation on your hardware, please let me know rather than trying to bypass the check.
 
