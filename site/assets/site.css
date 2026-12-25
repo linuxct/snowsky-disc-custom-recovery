@@ -132,8 +132,25 @@ aside a {
 aside ul ul a { color: var(--muted); font-size: .94rem; padding-left: 2.2rem; }
 aside a:hover { border-color: currentColor; text-decoration: none; }
 article { font-size: 1.145rem; line-height: 1.72; overflow-wrap: anywhere; }
-article > p:first-child { margin-top: 0; font-size: 1.35rem; font-weight: 750; color: white; }
-article h2, article h3 { line-height: 1.2; text-wrap: balance; letter-spacing: -.025em; }
+article #intro { margin-top: 0; padding-top: 0; border: 0; font-size: 1.35rem; font-weight: 750; }
+article h2, article h3 {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  line-height: 1.2;
+  text-wrap: balance;
+  letter-spacing: -.025em;
+}
+.permalink {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2rem;
+  height: 2rem;
+  font-size: 1.1rem;
+  color: var(--muted);
+}
+.permalink:is(:hover, :focus-visible), :target > .permalink { color: var(--link-color); }
 article h2 {
   border-top: 1px solid var(--rule);
   margin: 2.6rem 0 1.5rem;

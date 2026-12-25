@@ -4,7 +4,7 @@ author = "linuxct"
 version = "v0.1.0"
 +++
 
-Hi, happy holidays!
+## Hi, happy holidays! {#intro}
 
 I've been working on a recovery mechanism that runs independently from the operating system/firmware installed on your Disc's. The way it works is that it replaces the kernel2 and rootfs2 (mtd3 and mtd4) with a custom recovery implementation that resembles those from Android, like CWM and TWRP. 
 
