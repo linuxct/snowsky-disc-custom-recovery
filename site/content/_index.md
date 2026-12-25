@@ -36,7 +36,7 @@ Additionally, in an idyllic world where CFW developers get on this same boat and
 
 All backups are stored under the `backup/` directory on your SD card, organized by partition and timestamp, alongside their respective SHA-256 checksums.
 
-With the help of discfw's developer, u/oleg_antonyan, I have tried to ensure that the flashing process is as safe as possible, including checking for NAND bad blocks, verifying writes block by block and verifying the resulting image against its SHA-256 checksum. If a firmware install fails midway, the recovery allows you to retry, restore a backup you already had, or swap to another firmware, in case the image you were trying to install is the fault.
+With the help of discfw's developer, [u/oleg_antonyan](https://www.reddit.com/user/oleg_antonyan/), I have tried to ensure that the flashing process is as safe as possible, including checking for NAND bad blocks, verifying writes block by block and verifying the resulting image against its SHA-256 checksum. If a firmware install fails midway, the recovery allows you to retry, restore a backup you already had, or swap to another firmware, in case the image you were trying to install is the fault.
 
 ## What if all goes wrong? Emergency rescue {#rescue}
 
@@ -102,6 +102,6 @@ Both projects are open source and licensed under AGPL-3.0.
 
 ## Special thanks {#thanks}
 
-Special thanks to u/oleg_antonyan for their advice on supporting the different NAND chips used in the Disc, handling bad blocks and writing to NAND safely.
+Special thanks to [u/oleg_antonyan](https://www.reddit.com/user/oleg_antonyan/) for their advice on supporting the different NAND chips used in the Disc, handling bad blocks and writing to NAND safely.
 
-I'd also like to thank u/oleg_antonyan and u/partlypoetic_ for sharing their open source work on [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). Without their contributions, SDCR wouldn't have been possible.
+I'd also like to thank [u/oleg_antonyan](https://www.reddit.com/user/oleg_antonyan/) and [u/partlypoetic_](https://www.reddit.com/user/partlypoetic_/) for sharing their open source work on [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). Without their contributions, SDCR wouldn't have been possible.
