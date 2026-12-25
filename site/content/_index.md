@@ -58,6 +58,10 @@ Running the script will allow you to restore the original bootloader and recover
 
 I've updated my Custom Firmware Installer applet (v0.4.0) to include SDCR, so **you don't need a computer or any additional flashing tools to install it**.
 
+> **SDCR is still in testing.** I vibecoded this project, and it can write to some rather sensitive parts of your Disc, including Recovery and the bootloader. Before you try it, please have the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) downloaded, verified and extracted on a computer nearby.
+
+This is the first public release. I've tested it extensively on my own Disc, but I haven't been able to test every NAND variant. If you're up for trying it, I'd really appreciate it if you could [report any issues on GitHub](https://github.com/linuxct/snowsky-disc-custom-recovery/issues). If SDCR refuses an operation on your hardware, please let me know rather than trying to bypass the check.
+
 1. Download the the latest Custom Firmware Installer from this link: [disc-custom-firmware-installer.zip](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/latest/download/disc-custom-firmware-installer.zip)
 2. Extract its contents to the root of your SD card, replacing the previous version of the applet if you have it installed.
 3. Make sure your Disc has over 40% battery or is connected to USB power.
@@ -96,6 +100,8 @@ The custom SPL is a small patch applied to FiiO's original bootloader, rather th
 
 Both projects are open source and licensed under AGPL-3.0.
 
-A special thanks to the developers behind [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos), whose work has been incredibly helpful in making this possible.
+## Special thanks {#thanks}
 
-> **Disclaimer:** This is the first public release of SDCR. While I've been extensively testing it on my own Disc, there are multiple NAND hardware variants out there, and I haven't been able to physically test all of them. The software includes compatibility checks and will refuse certain operations on unsupported hardware. Please don't attempt to bypass those checks.
+Special thanks to u/oleg_antonyan for their advice on supporting the different NAND chips used in the Disc, handling bad blocks and writing to NAND safely.
+
+I'd also like to thank u/oleg_antonyan and u/partlypoetic_ for sharing their open source work on [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). Without their contributions, SDCR wouldn't have been possible.
