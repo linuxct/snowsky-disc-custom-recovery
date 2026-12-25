@@ -167,17 +167,17 @@ jobs:
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<'NOTES'
-          **Recovery** — Use the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) and choose **Install SDCR**. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
+          **Recovery**: Use the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) and choose **Install SDCR**. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
 
-          **Emergency rescue** — `sdcr-rescue.zip` contains the stock bootloader and both original Recovery images. [Read the compatibility checks and instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) before using it. It does not restore MainOS. Verify the ZIP with `sdcr-rescue.zip.sha256`.
+          **Emergency rescue**: `sdcr-rescue.zip` contains the stock bootloader and both original Recovery images. [Read the compatibility checks and instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) before using it. It does not restore MainOS. Verify the ZIP with `sdcr-rescue.zip.sha256`.
 
-          **Custom SPL** — Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
+          **Custom SPL**: Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
 
           `custom-spl-patch.bin` is the 204-byte patch already embedded in Recovery. **Do not flash it directly.** SPL compatibility is independent of the OTA version. Recovery checks the installed SPL before applying the patch and updating the CRCs. You don't need a separate patch file on the SD card.
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "SDCR $tag — Snowsky Disc Custom Recovery (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
+            --title "SDCR $tag (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
             recovery-rootfs.squashfs recovery-kernel.bin stock-recovery-kernel.bin custom-spl-patch.bin \
             sdcr-rescue.zip sdcr-rescue.zip.sha256 build-info.txt SHA256SUMS
