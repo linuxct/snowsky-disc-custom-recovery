@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import {BASE, ENTRY, READBACK, READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from './usb.mjs';
+import {BASE, ENTRY, READBACK, READ_RESCUE, REBOOT_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from './usb.mjs';
 import {hash, hexHash} from './kit.mjs';
 
 // Probe indices, not raw NAND addresses. Boot blocks 1..15 are read-only.
@@ -72,6 +72,12 @@ export class Rescue {
     #maps = new Map();
     #started = false;
     #mayHaveWritten = false;
+    #verified = false;
+    #loaded;
+
+    get verified() {
+        return this.#verified;
+    }
 
     get mayHaveWritten() {
         return this.#mayHaveWritten;
@@ -85,6 +91,12 @@ export class Rescue {
             kernel: kit.kernel, root: kit.rootfs, writer: kit.writer}];
         if (kit.mainos) this.#pairs.push({name: 'MainOS', start: MAIN, count: MAIN_BLOCKS, slot: 1,
             kernel: kit.main_kernel, root: kit.main_rootfs, writer: kit.main_writer});
+    }
+
+    async #use(probe) {
+        if (probe === this.#loaded) return;
+        await this.#rom.load(ENTRY, probe);
+        this.#loaded = probe;
     }
 
     async #step(command, index) {
@@ -102,6 +114,7 @@ export class Rescue {
     }
 
     async #scan(start) {
+        await this.#use(this.#kit.reader);
         await this.#step(SCAN_RESCUE, start);
         const count = start === MAIN ? MAIN_BLOCKS : BOOT;
         const bytes = await this.#rom.read(READBACK, Math.ceil(count / 32) * 4);
@@ -112,23 +125,33 @@ export class Rescue {
         return markers;
     }
 
-    async *#blocks(positions) {
-        for (let first = 0; first < positions.length;) {
+    async *#blocks(positions, descending = false) {
+        // The probe always packs in ascending order. Keep just this USB batch
+        // on the host: a write reuses the device's entire readback window.
+        const step = descending ? -1 : 1;
+        let first = descending ? positions.length - 1 : 0;
+        while (first >= 0 && first < positions.length) {
             const base = positions[first] & ~(BATCH - 1);
             let end = first, omit = 0xff;
-            while (end < positions.length && positions[end] < base + BATCH)
-                omit &= ~(1 << (positions[end++] - base));
+            while (end >= 0 && end < positions.length && (positions[end] & ~(BATCH - 1)) === base) {
+                omit &= ~(1 << (positions[end] - base));
+                end += step;
+            }
             const request = base | (omit << 16);
+            await this.#use(this.#kit.reader);
             const status = await this.#step(READ_RESCUE, request);
             if (base >= BOOT && base < MAIN && status.pb) throw new Error('ECC correction in device identity data');
-            const bytes = await this.#rom.read(READBACK, BLOCK * (end - first));
+            const bytes = await this.#rom.read(READBACK, BLOCK * Math.abs(end - first));
             if (status.pb) {
                 await this.#step(READ_RESCUE, request);
                 if (!equal(bytes, await this.#rom.read(READBACK, bytes.length)))
                     throw new Error(`Unstable corrected NAND data at index ${base}`);
             }
-            for (let i = first; i < end; ++i)
-                yield [i, bytes.subarray((i - first) * BLOCK, (i + 1 - first) * BLOCK)];
+            const low = descending ? end + 1 : first;
+            for (let i = first; i !== end; i += step) {
+                const offset = (i - low) * BLOCK;
+                yield [i, bytes.subarray(offset, offset + BLOCK)];
+            }
             first = end;
         }
     }
@@ -155,35 +178,33 @@ export class Rescue {
         return true;
     }
 
-    async #compare(pair, verify) {
-        const changes = new Map();
-        const text = `${verify ? 'Verifying' : 'Checking'} ${pair.name}`;
-        const total = Math.ceil(pair.kernel.length / BLOCK) + Math.ceil(pair.root.length / BLOCK);
-        this.#progress(text, 0, total);
-        const markers = await this.#scan(pair.start);
+    async #process(pair, verify) {
+        const text = `${verify ? 'Verifying' : 'Restoring'} ${pair.name}`;
         let done = 0;
-        for (const [label, offset, data] of [['kernel', 0, pair.kernel], ['filesystem', KERNEL, pair.root]]) {
-            const positions = goodBlocks(pair.start, markers, offset, data.length);
-            if (positions.length * BLOCK < data.length)
-                throw new Error(`Not enough good NAND blocks for ${pair.name} ${label}`);
-            for await (const [i, block] of this.#blocks(positions)) {
-                const logical = pair.start + offset + i;
-                if (!equal(block, target(pair, logical))) {
-                    if (verify) throw new Error(`${pair.name} independent readback failed at block ${offset+i}`);
+        this.#progress(text, 0, pair.total);
+        // Write the filesystem before the kernel and each header last.
+        // Verification independently reads both images in boot order.
+        for (let n = 0; n < pair.parts.length; ++n) {
+            const part = pair.parts[verify ? n : pair.parts.length - 1 - n];
+            for await (const [i, block] of this.#blocks(part.positions, !verify)) {
+                const logical = pair.start + part.offset + i;
+                const data = target(pair, logical);
+                if (!equal(block, data)) {
+                    if (verify) throw new Error(`${pair.name} independent readback failed at block ${part.offset + i}`);
                     if (logical === pair.start && pair.slot === this.#slot) throw new Error('Kernel identity changed');
-                    changes.set(positions[i], {logical, before: await hash(block)});
+                    await this.#use(pair.writer);
+                    await this.#write(part.positions[i], data, await hash(block));
+                    ++part.written;
                 }
-                if (++done % BATCH === 0 || done === total) this.#progress(text, done, total);
+                if (++done % BATCH === 0 || done === pair.total) this.#progress(text, done, pair.total);
             }
         }
-        return changes;
     }
 
     async #preflight() {
         const kit = this.#kit;
         this.#progress('Identifying the Disc. No NAND writes.');
         await this.#rom.bootstrap(kit.ddr);
-        await this.#rom.load(ENTRY, kit.reader);
         const first = await this.#boot();
         this.#bootHash = await hash(first);
         const state = await classify(first, kit);
@@ -191,21 +212,26 @@ export class Rescue {
         if (state === 'interrupted' && !await this.#matchKernel(MAIN, kit.main_kernel) &&
             !await this.#matchKernel(0, kit.kernel))
             throw new Error('Interrupted SPL without a matching stock kernel. Cannot establish the Disc layout.');
-        const summary = [`NAND ${this.#chip.toString(16).padStart(4, '0')} · ${state} SPL · next boot: ${FLAGS[this.#flag]}`];
-        let changed = this.#bootNeeded;
+        const summary = [`NAND ${this.#chip.toString(16).padStart(4, '0')} · initial SPL: ${state} · next boot: ${FLAGS[this.#flag]}`];
+        this.#progress('Checking bad blocks and available space.');
         for (const pair of this.#pairs) {
-            pair.changes = await this.#compare(pair, false);
-            const kernels = [...pair.changes.keys()].filter(i => i < pair.start + KERNEL).length;
+            const markers = await this.#scan(pair.start);
+            pair.parts = [];
+            pair.total = 0;
+            for (const [label, offset, data] of [['kernel', 0, pair.kernel], ['filesystem', KERNEL, pair.root]]) {
+                const positions = goodBlocks(pair.start, markers, offset, data.length);
+                if (positions.length * BLOCK < data.length)
+                    throw new Error(`Not enough good NAND blocks for ${pair.name} ${label}`);
+                pair.parts.push({offset, positions, written: 0});
+                pair.total += positions.length;
+            }
             let bad = 0;
-            for (let byte of this.#maps.get(pair.start))
-                for (; byte; byte &= byte - 1) ++bad;
-            summary.push(`${pair.name}: ${bad} bad blocks skipped. ${kernels} kernel and ${pair.changes.size - kernels} filesystem blocks to replace.`);
-            if (pair.changes.size) changed = true;
+            for (let byte of markers) for (; byte; byte &= byte - 1) ++bad;
+            summary.push(`${pair.name}: ${bad} bad blocks skipped.`);
         }
         for (const start of this.#maps.keys()) await this.#scan(start);
-        summary.push(this.#bootNeeded ? 'The factory SPL will be written last.' : 'The factory SPL already matches.');
-        if (this.#flag === 2) summary.push('Warning: Recovery is pending. The stock updater may run on restart.');
-        return {summary: summary.join('\n'), changed};
+        if (this.#flag === 2) summary.push('Warning: Recovery is pending. The stock updater may run on reboot.');
+        return summary;
     }
 
     async #write(index, data, before) {
@@ -231,38 +257,32 @@ export class Rescue {
     async restore(report) {
         if (this.#started) throw new Error('Rescue session already used');
         this.#started = true;
-        const {summary, changed} = await this.#preflight();
-        report(summary);
-        if (!changed) return false;
+        const summary = await this.#preflight();
+        report(summary.join('\n'));
         for (const pair of this.#pairs) {
-            const changes = pair.changes;
-            if (changes.size) {
-                if (pair.start === MAIN) await this.#scan(pair.start);
-                await this.#rom.load(ENTRY, pair.writer);
-                const message = `Restoring ${pair.name}. Keep USB connected.`;
-                this.#progress(message, 0, changes.size);
-                let done = 0;
-                // Descending: filesystem superblock last, kernel header last of all.
-                for (const i of [...changes.keys()].reverse()) {
-                    const {logical, before} = changes.get(i);
-                    await this.#write(i, target(pair, logical), before);
-                    this.#progress(message, ++done, changes.size);
-                }
-                await this.#rom.load(ENTRY, this.#kit.reader);
-            }
-            await this.#compare(pair, true);
+            if (pair.start === MAIN) await this.#scan(pair.start);
+            await this.#process(pair, false);
             await this.#scan(pair.start);
+            const [kernel, root] = pair.parts;
+            if (kernel.written || root.written || this.#bootNeeded) {
+                await this.#process(pair, true);
+                await this.#scan(pair.start);
+            }
+            summary.push(`${pair.name}: ${kernel.written} kernel and ${root.written} filesystem blocks written.`);
         }
-        this.#progress('Checking the SPL again. Keep USB connected.');
+        this.#progress('Verifying the SPL. Keep USB connected.');
         if (!equal(await hash(await this.#boot()), this.#bootHash)) throw new Error('SPL changed during rescue');
         if (this.#bootNeeded) {
             this.#progress('Writing the factory SPL. Keep USB connected.');
-            await this.#rom.load(ENTRY, this.#kit.writer);
+            await this.#use(this.#kit.writer);
             const stock = this.#kit.boot.subarray(0, BLOCK);
             await this.#write(BOOT, stock, this.#bootHash);
-            await this.#rom.load(ENTRY, this.#kit.reader);
             if (!equal(await this.#boot(), stock)) throw new Error('Independent SPL readback failed');
         }
-        return true;
+        this.#verified = true;
+        report(summary.join('\n'));
+        this.#progress('Images verified. Requesting reboot…');
+        await this.#step(REBOOT_RESCUE, this.#flag);
+        return this.#mayHaveWritten;
     }
 }

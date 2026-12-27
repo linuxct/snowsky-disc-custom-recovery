@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
-import {WebRom, BASE, ENTRY, READBACK, READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from '../rescue/web/usb.mjs';
+import {WebRom, BASE, ENTRY, READBACK, READ_RESCUE, REBOOT_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from '../rescue/web/usb.mjs';
 
 const CHIP = 0xc8d2, PLAY = 0x8000, BLOCK = 131072;
 const ok = bytesWritten => ({status: 'ok', bytesWritten});
@@ -152,6 +152,7 @@ test('only the first aligned boot read may use wildcard ID', async t => {
     for (const args of [[READ_RESCUE, 0, 0], [WRITE_RESCUE, 264, 0], [0, 1, 0],
         [READ_RESCUE, 273, CHIP], [WRITE_RESCUE, 265, CHIP], [WRITE_RESCUE, 1368, CHIP],
         [SCAN_RESCUE, 264, CHIP], [SCAN_RESCUE, 0, 0], [SCAN_RESCUE, 288, CHIP],
+        [REBOOT_RESCUE, 1, 0], [REBOOT_RESCUE, 0, CHIP], [REBOOT_RESCUE, 4, CHIP],
         [READ_RESCUE, (2 << 16) | 264, CHIP], [READ_RESCUE, 255 << 16, CHIP],
         [WRITE_RESCUE, 2, 0xffff], [READ_RESCUE, 8, 65536], [1, 0, CHIP]]) {
         const rom = await WebRom.open();
@@ -189,6 +190,23 @@ for (const [label, offset, value, reason] of [
     await tick(250);
     await rejected;
     assert.equal(device.starts, 1);
+    assert.equal(device.opened, false);
+});
+
+test('reboot must acknowledge the preserved boot selector without an erase', async t => {
+    const {device, tick} = fixture(t);
+    const rom = await WebRom.open();
+    device.probe = view => {
+        assert.equal(view.getUint32(8, true), 0x52534342);
+        assert.equal(view.getUint32(16, true), CHIP);
+        respond(view);
+    };
+    const pending = rom.step(REBOOT_RESCUE, 1, CHIP);
+    await tick(20);
+    assert.equal((await pending).erased, 0);
+    const stale = assert.rejects(rom.step(REBOOT_RESCUE, 2, CHIP), /reboot acknowledgement/);
+    await tick(20);
+    await stale;
     assert.equal(device.opened, false);
 });
 

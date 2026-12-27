@@ -197,8 +197,16 @@ class Rescue:
         self.chip = 0
         self.flag = None
         self.maps = {}
+        self.loaded = None
+        self.started = False
+        self.may_have_written = False
         self.identity_slot = 0
         self.kernel_prefix = bytes(32)
+
+    def use(self, probe):
+        if self.loaded is not probe:
+            self.rom.load(self.run.ENTRY, probe)
+            self.loaded = probe
 
     def step(self, command, index):
         if not self.chip and (command != self.run.READ_RESCUE or index != BOOT):
@@ -211,6 +219,7 @@ class Rescue:
         return result
 
     def scan(self, start):
+        self.use(self.kit.reader)
         status = self.step(self.run.SCAN_RESCUE, start)
         if status.pb or status.pe:
             raise RuntimeError('Invalid marker scan status')
@@ -220,11 +229,15 @@ class Rescue:
             raise RuntimeError('NAND block map changed')
         return markers
 
-    def read(self, positions):
-        # The probe packs only requested blocks. Never read a marked block
-        # or use an unrelated ECC failure beyond the end of the image.
-        for group, items in groupby(positions, lambda i: i // BATCH):
+    def read(self, positions, descending=False):
+        # The probe always packs in ascending order. Fetch the entire batch
+        # before yielding: each write reuses the device's readback window.
+        order = reversed(positions) if descending else positions
+        for group, items in groupby(order, lambda i: i // BATCH):
+            self.use(self.kit.reader)
             indices = list(items)
+            if descending:
+                indices.reverse()
             base = group * BATCH
             omit = 0xff
             for index in indices:
@@ -242,7 +255,7 @@ class Rescue:
                 for i, block in enumerate(batch):
                     if self.rom.read(READBACK + i * BLOCK, BLOCK) != block:
                         raise RuntimeError(f'Unstable ECC data at rescue index {indices[i]}')
-            yield from batch
+            yield from (reversed(batch) if descending else batch)
 
     def read_boot(self):
         blocks = self.read(range(BOOT, MAIN))
@@ -286,87 +299,108 @@ class Rescue:
             print('WARNING: Recovery remains pending. The next boot can run the stock updater!')
         return state
 
-    def differences(self, name, start, markers):
+    def partitions(self, name, start):
+        markers = self.scan(start)
         kernel, root = ((self.kit.kernel, self.kit.rootfs) if start == 0
                         else (self.kit.main_kernel, self.kit.main_rootfs))
-        changed = {}
+        parts = []
         for label, offset, data in (('kernel', 0, kernel), ('filesystem', KERNEL_BLOCKS, root)):
             physical = good_blocks(start, markers, offset, len(data))
             if len(physical) * BLOCK < len(data):
                 raise RuntimeError(f'Not enough good NAND blocks for {name} {label}')
-            for i, block in enumerate(self.read(physical)):
-                logical = start + offset + i
-                if block != self.kit.target(logical):
-                    changed[physical[i]] = (logical, sha256(block).digest())
-        return changed
+            parts.append((offset, physical))
+        skipped = sum(bin(byte).count('1') for byte in markers)
+        print(f'{name}: {skipped} bad blocks skipped.', flush=True)
+        return parts
 
-    def write(self, index, logical, before):
-        target = self.kit.target(logical)
+    def process(self, name, start, parts, writer=None):
+        verify = writer is None
+        slot = self.run.MAIN if start == MAIN else self.run.RECOVERY
+        total = sum(len(indices) for _, indices in parts)
+        action = 'Verifying' if verify else 'Restoring'
+        print(f'{action} {name}; keep USB connected.', flush=True)
+        done = kernels = filesystems = 0
+        # Program the filesystem first and each header last. The independent
+        # check traverses the frozen map in the order the Disc will boot it.
+        for offset, positions in (parts if verify else reversed(parts)):
+            for n, block in enumerate(self.read(positions, descending=not verify)):
+                i = n if verify else len(positions) - n - 1
+                logical = start + offset + i
+                target = self.kit.target(logical)
+                if block != target:
+                    if verify:
+                        raise RuntimeError(f'Independent full {name} readback failed at block {offset+i}')
+                    if logical == start and slot == self.identity_slot:
+                        raise RuntimeError('Kernel identity changed')
+                    self.use(writer)
+                    self.write(positions[i], target, sha256(block).digest())
+                    if offset:
+                        filesystems += 1
+                    else:
+                        kernels += 1
+                done += 1
+                if done % 16 == 0 or done == total:
+                    print(f'{action} {name}: {done}/{total} blocks.', flush=True)
+        if not verify:
+            print(f'{name}: {kernels} kernel and {filesystems} filesystem blocks written.')
+        return kernels + filesystems
+
+    def write(self, index, target, before):
+        if len(target) != BLOCK:
+            raise ValueError('Expected one 128 KiB block')
         approval = struct.pack('<III32s32s32s32sI', index, ~index & 0xffffffff, self.flag, before,
                                sha256(target).digest(), self.boot_hash, self.kernel_prefix, self.identity_slot)
         self.rom._transfer(INCOMING, target)
         self.rom.load(self.run.BASE + self.run.MESSAGE.size, approval)
+        self.may_have_written = True
         self.step(self.run.WRITE_RESCUE, index)
         if self.rom.read(READBACK, BLOCK) != target:
             raise RuntimeError(f'USB verification failed at rescue index {index}')
 
     def restore(self, mainos=False):
-        self.rom.load(self.run.ENTRY, self.kit.reader)
-        self.maps.clear()
+        if self.started:
+            raise RuntimeError('Rescue session already used')
+        self.started = True
         boot_needed = self.identify() != 'factory'
         pairs = [('Recovery', 0, self.kit.writer)]
         if mainos:
             pairs.append(('MainOS', MAIN, self.kit.main_writer))
-        plan = []
-        print(f'Changed blocks: SPL {int(boot_needed)}.')
-        for name, start, writer in pairs:
-            print(f'Checking {name} kernel and filesystem...', flush=True)
-            markers = self.scan(start)
-            changed = self.differences(name, start, markers)
-            slot = self.run.MAIN if start == MAIN else self.run.RECOVERY
-            if slot == self.identity_slot and any(logical == start for logical, _ in changed.values()):
-                raise RuntimeError('Kernel identity changed during inspection')
-            kernels = sum(i < start + KERNEL_BLOCKS for i in changed)
-            skipped = sum(bin(byte).count('1') for byte in markers)
-            print(f'{name}: {skipped} bad blocks skipped. Changed: filesystem {len(changed)-kernels}, kernel {kernels}.')
-            plan.append((name, start, writer, changed))
+        print('Checking bad blocks and available space.', flush=True)
+        plan = [(name, start, writer, self.partitions(name, start)) for name, start, writer in pairs]
         for start in self.maps:
             self.scan(start)
-        if not boot_needed and not any(changed for *_, changed in plan):
-            print('All selected stock images already match. No NAND writes.')
-            return
         try:
-            for name, start, writer, changed in plan:
-                if changed:
-                    if start == MAIN:
-                        self.scan(start)
-                    print(f'Restoring {name}; keep USB connected.', flush=True)
-                    self.rom.load(self.run.ENTRY, writer)
-                    # Filesystem first, superblock last. Kernel header last of all.
-                    for number, index in enumerate(reversed(changed), 1):
-                        self.write(index, *changed[index])
-                        if number % 16 == 0 or number == len(changed):
-                            print(f'Verified {name} blocks: {number}/{len(changed)}.', flush=True)
-                    self.rom.load(self.run.ENTRY, self.kit.reader)
-                if self.differences(name, start, self.scan(start)):
-                    raise RuntimeError(f'Independent full {name} readback failed')
+            for name, start, writer, parts in plan:
+                if start == MAIN:
+                    self.scan(start)
+                written = self.process(name, start, parts, writer)
                 self.scan(start)
+                if written or boot_needed:
+                    self.process(name, start, parts)
+                    self.scan(start)
             if sha256(self.read_boot()).digest() != self.boot_hash:
                 raise RuntimeError('Boot changed during rescue')
             if boot_needed:
                 print('Restoring the factory SPL. Keep USB connected.', flush=True)
-                self.rom.load(self.run.ENTRY, self.kit.writer)
-                self.write(BOOT, BOOT, self.boot_hash)
-                self.rom.load(self.run.ENTRY, self.kit.reader)
-                if self.read_boot() != self.kit.target(BOOT):
+                self.use(self.kit.writer)
+                stock = self.kit.target(BOOT)
+                self.write(BOOT, stock, self.boot_hash)
+                if self.read_boot() != stock:
                     raise RuntimeError('Independent full boot readback failed')
         except (Exception, KeyboardInterrupt):
-            print('STOP: restore incomplete or uncertain. Keep USB connected. Do not retry blindly '
-                  'or boot normally until the flash state is known.', file=sys.stderr)
+            if self.may_have_written:
+                print('STOP: restore incomplete or uncertain. Keep USB connected. Do not retry blindly '
+                      'or boot normally until the flash state is known.', file=sys.stderr)
             raise
-        print('Verified the factory SPL and all selected images. Power off and restart.')
-        if self.flag == self.run.RECOVERY:
-            print('Recovery is still pending. The stock updater may run.')
+        if not self.may_have_written:
+            print('All selected stock images already match. No NAND writes.')
+        print('Verified the factory SPL and all selected images. Requesting reboot.', flush=True)
+        try:
+            self.step(self.run.REBOOT_RESCUE, self.flag)
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(f'Images verified. Reboot not confirmed: {exc}. '
+                               'If the Disc stays in Mask ROM, power it off and restart it manually.') from exc
+        print('Reboot requested.')
 
 
 def connect(kit, mainos):
@@ -408,7 +442,8 @@ def main():
         parser.error('Use --restore --mainos to replace MainOS as well.')
     if not args.verify:
         print('Power off. Hold VOL-, connect one Disc by USB, then release VOL-.\n'
-              'Keep USB connected. The boot selector and userdata are preserved.')
+              'Keep USB connected. The Disc will reboot after verification. '
+              'The boot selector and userdata are preserved.')
         if not args.restore:
             print('1  Restore factory SPL and Recovery (keep MainOS)\n'
                   '2  Restore factory SPL, Recovery and MainOS (replaces your OS, no backup)')

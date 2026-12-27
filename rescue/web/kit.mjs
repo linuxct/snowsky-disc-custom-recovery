@@ -45,7 +45,7 @@ export async function catalog() {
     if (!SHA.test(id)) throw new Error('Unknown rescue build');
     const bytes = await download('./catalog.json', id, 65536);
     const {protocol, versions} = JSON.parse(new TextDecoder().decode(bytes));
-    if (protocol !== 3 || !versions?.length) throw new Error('Incompatible firmware catalog');
+    if (protocol !== 4 || !versions?.length) throw new Error('Incompatible firmware catalog');
     for (const v of versions) {
         if (!/^\d+\.\d{2}$/.test(v.tag) || !Number.isInteger(v.recovery) || !SHA.test(v.patched) ||
             v.chips.length !== 20 || v.chips.includes(0xe5b2) || v.files.ddr.chunks[0] !== DDR ||

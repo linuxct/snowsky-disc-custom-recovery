@@ -36,10 +36,10 @@ REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
 READ_ROOT, WRITE_ROOT = 0x52454352, 0x52454357
 READ_RESCUE, WRITE_RESCUE = 0x52534352, 0x52534357
-SCAN_RESCUE = 0x5253434d
+SCAN_RESCUE, REBOOT_RESCUE = 0x5253434d, 0x52534342
 RESCUE_BOOT = 264
 STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1,
-              READ_RESCUE: 0.12, SCAN_RESCUE: 0.6, WRITE_RESCUE: 0.25}
+              READ_RESCUE: 0.12, SCAN_RESCUE: 0.6, WRITE_RESCUE: 0.25, REBOOT_RESCUE: 0.02}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
@@ -62,7 +62,8 @@ ERRORS = ('OK', 'invalid request', 'NAND I/O', 'unsupported or unreadable NAND',
           'NAND protection already off; power cycle first', 'mtd0 is no longer stock',
           'on-device Custom SPL hash mismatch', 'NAND ECC not clean',
           'Block changed since backup', 'Block transfer SHA-256 mismatch',
-          'boot changed or not eligible for stock restore', 'Stock kernel identity mismatch')
+          'boot changed or not eligible for stock restore', 'Stock kernel identity mismatch',
+          'watchdog did not start')
 
 
 class Result(NamedTuple):
@@ -188,7 +189,7 @@ class Rom:
         if r.error:
             why = ERRORS[r.error] if r.error < len(ERRORS) else f'error {r.error}'
             if r.error == 28:
-                if command in (READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE):
+                if command in (READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE, REBOOT_RESCUE):
                     why = 'Uncorrectable NAND ECC'
                 why += f' at page {r.bouncing >> 8} C0={r.bouncing & 255:#04x}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
@@ -201,7 +202,7 @@ class Rom:
             raise RuntimeError('Missing mtd0 erase acknowledgement')
         if command in (BOOT, AUTO):
             raise RuntimeError('SPL returned to the ROM instead of booting')
-        if r.flag not in (MAIN, RECOVERY, BACKUP) or (command == SAMPLE and r.flag != expected):
+        if r.flag not in (MAIN, RECOVERY, BACKUP) or (command in (SAMPLE, REBOOT_RESCUE) and r.flag != expected):
             raise RuntimeError('Invalid flag reply')
         choice = RECOVERY if r.held & PLAY else r.flag
         if r.selected != FLAGS[choice].encode().ljust(12, b'\0'):

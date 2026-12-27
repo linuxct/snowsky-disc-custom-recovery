@@ -30,7 +30,7 @@ function select() {
     firmware.disabled = mainos.disabled = false;
     action.disabled = !supported;
     action.textContent = mainos.checked ? 'Restore SPL, Recovery and MainOS' : 'Restore SPL and Recovery';
-    progress(supported ? `${size.toFixed(1)} MiB · Starts as soon as you select the USB device.` :
+    progress(supported ? `${size.toFixed(1)} MiB · Starts on device selection. Reboots after verification.` :
         'Open this page directly in Chrome with WebUSB, or use the offline scripts below.');
 }
 
@@ -58,10 +58,14 @@ async function run() {
         session = new Rescue(rom, kit, progress);
         const changed = await session.restore(summary => { field('rescue-report').textContent = summary; });
         action.textContent = 'Verified';
-        progress(changed ? 'All selected images verified. Power off and restart.' :
-            'All selected images already match. No NAND writes. You can power off.');
+        progress(changed ? 'All selected images verified. Reboot requested.' :
+            'All selected images already match. No NAND writes. Reboot requested.');
     } catch (error) {
-        if (!rom && error.name === 'NotFoundError') {
+        if (session?.verified) {
+            action.textContent = 'Verified';
+            status.classList.add('danger');
+            progress(`Images verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, power it off and restart it manually.`);
+        } else if (!rom && error.name === 'NotFoundError') {
             select();
             progress('No Disc selected. No writes.');
         } else {

@@ -61,6 +61,6 @@ rescue.cmd
 
 Choose **1** to restore SPL and Recovery or **2** to also replace MainOS. The selection starts the restore. To skip the menu, use `--restore` or `--restore --mainos`. `--verify` checks the package offline without accessing USB.
 
-Both methods skip matching blocks and write the SPL last, only if needed. If verification fails, **stop** and save the error. Don't retry blindly. On success, power off and restart.
+Both methods check available space first, then replace differing blocks as they go. They read back each changed image and write the SPL last, only if needed. **The DISC reboots automatically after verification**, even if everything already matched. If it stays in Mask ROM after verification, power it off and restart it manually. If flashing or verification fails, **stop** and save the error. Don't retry blindly.
 
 [AGPL-3.0](LICENSE) · USB rescue uses [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). FiiO firmware is separate from the project license.

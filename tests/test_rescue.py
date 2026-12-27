@@ -35,6 +35,17 @@ class RescueBoard(Board):
         self.markers = {}
         self.status = {}
         self.reads = []
+        self.watchdog = []
+        self.uc.mmio_map(0x10002000, 0x1000, self.tcu_read, None, self.tcu_write, None)
+
+    def tcu_write(self, uc, offset, size, val, data):
+        assert size == 4 and offset in (0x3c, 0, 4, 8, 12)
+        assert not int.from_bytes(uc.mem_read(0x10000020, 4), 'little') & (1 << 18)
+        self.watchdog.append((offset, val))
+
+    def tcu_read(self, uc, offset, size, data):
+        assert offset == 4 and size == 4
+        return 0 if self.failure == 'watchdog' else dict(self.watchdog)[4]
 
     def sfc_write(self, uc, offset, size, val, data):
         if offset == 0x64 and val == 1:
@@ -114,7 +125,7 @@ class RescueTests(unittest.TestCase):
         for index in (0, 63, 64, 263):
             page = MTD3 + index * 64
             self.b.pages[page] = bytes(r.PAGE)
-            self.session.write(index, index, sha256(bytes(r.PAGE) + ERASED[r.PAGE:]).digest())
+            self.session.write(index, self.kit.target(index), sha256(bytes(r.PAGE) + ERASED[r.PAGE:]).digest())
         self.assertEqual(self.b.changes, [(0xd8, MTD3), (0x10, MTD3), (0xd8, ROOT - 64),
                                           (0xd8, ROOT), (0x10, ROOT), (0xd8, OTA - 64)])
         self.assertEqual(self.b.block, run.record(run.RECOVERY))
@@ -145,18 +156,19 @@ class RescueTests(unittest.TestCase):
         del self.b.pages[MTD1]
         self.session.identity_slot = run.RECOVERY
         with self.assertRaisesRegex(RuntimeError, 'invalid request'):
-            self.session.write(r.MAIN, r.MAIN, EMPTY)
+            self.session.write(r.MAIN, self.session.kit.target(r.MAIN), EMPTY)
         self.rom.load(run.ENTRY, self.kit.main_writer)
         for i in (0, r.BOOT - 1, r.BOOT):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
-                self.session.write(i, i, EMPTY)
+                self.session.write(i, self.kit.target(i), EMPTY)
         for i in (r.MAIN - 1, r.MAIN + r.MAIN_BLOCKS, 0xffffffff):
             with self.assertRaisesRegex(RuntimeError, 'invalid request'):
                 self.rom.step(run.WRITE_RESCUE, i, self.session.chip)
         self.assertFalse(self.b.changes)
         for offset in (0, 63, 64, 1087):
             self.b.pages[MTD1 + offset * 64] = bytes(r.PAGE)
-            self.session.write(r.MAIN + offset, r.MAIN + offset, sha256(bytes(r.PAGE) + ERASED[r.PAGE:]).digest())
+            self.session.write(r.MAIN + offset, self.kit.target(r.MAIN + offset),
+                               sha256(bytes(r.PAGE) + ERASED[r.PAGE:]).digest())
         self.assertEqual(self.b.changes, [(0xd8, MTD1), (0x10, MTD1), (0xd8, MTD1 + 63*64),
                                           (0xd8, MTD1 + 4096), (0x10, MTD1 + 4096), (0xd8, MTD3 - 64)])
         self.assertEqual(self.b.pages[MTD3], MAIN[:r.PAGE])
@@ -173,11 +185,11 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(self.session.identity_slot, run.RECOVERY)
         self.rom.load(run.ENTRY, self.kit.writer)
         with self.assertRaisesRegex(RuntimeError, 'identity mismatch'):
-            self.session.write(0, 0, EMPTY)
+            self.session.write(0, self.session.kit.target(0), EMPTY)
         self.rom.load(run.ENTRY, self.kit.main_writer)
         del self.b.pages[MTD3]
         with self.assertRaisesRegex(RuntimeError, 'identity mismatch'):
-            self.session.write(r.MAIN, r.MAIN, EMPTY)
+            self.session.write(r.MAIN, self.session.kit.target(r.MAIN), EMPTY)
         self.assertFalse(self.b.changes)
 
     def test_torn_boot_discovers_two_plane_nand_and_pins_readback(self):
@@ -188,7 +200,7 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(session.identify(), 'interrupted')
         self.assertEqual((session.chip, session.flag), (self.b.id, run.MAIN))
         self.rom.load(run.ENTRY, kit.writer)
-        session.write(1, 1, EMPTY)
+        session.write(1, kit.target(1), EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, MTD3 + 64), (0x10, MTD3 + 64)])
         self.rom.load(run.ENTRY, kit.reader)
         self.assertEqual(list(session.read(range(r.BATCH)))[1], kit.target(1))
@@ -213,7 +225,7 @@ class RescueTests(unittest.TestCase):
         self.b.id = 0xc8b2  # Supported, but not the device that passed preflight.
         self.rom.load(run.ENTRY, self.kit.writer)
         with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
-            session.write(0, 0, EMPTY)
+            session.write(0, self.kit.target(0), EMPTY)
         for chip in (0, 0xffff, 0x1234):
             with self.subTest(chip=chip), self.assertRaisesRegex(RuntimeError, 'unsupported'):
                 self.rom.step(run.WRITE_RESCUE, 0, chip)
@@ -242,7 +254,7 @@ class RescueTests(unittest.TestCase):
         for writer, index in ((self.kit.writer, 0), (self.kit.main_writer, r.MAIN + 64)):
             self.rom.load(run.ENTRY, writer)
             with self.assertRaisesRegex(RuntimeError, 'unsupported.*erase_attempted=0'):
-                self.session.write(index, index, EMPTY)
+                self.session.write(index, self.kit.target(index), EMPTY)
         self.assertFalse(self.b.changes)
 
     def test_no_unlock_on_device_identity_or_block_faults(self):
@@ -261,14 +273,14 @@ class RescueTests(unittest.TestCase):
                                    ('pages', {0: KERNEL}, 'boot changed')]:
             with self.subTest(field=key, reason=reason), patch.object(b, key, value):
                 with self.assertRaisesRegex(RuntimeError, reason + '.*erase_attempted=0'):
-                    self.session.write(0, 0, EMPTY)
+                    self.session.write(0, self.session.kit.target(0), EMPTY)
         with patch.dict(b.features, {0xa0: 0}):
             with self.assertRaisesRegex(RuntimeError, 'protection already off'):
-                self.session.write(0, 0, EMPTY)
+                self.session.write(0, self.session.kit.target(0), EMPTY)
         with self.assertRaisesRegex(RuntimeError, 'changed since backup'):
-            self.session.write(0, 0, bytes(32))
+            self.session.write(0, self.kit.target(0), bytes(32))
         with self.assertRaisesRegex(RuntimeError, 'not eligible'):
-            self.session.write(r.BOOT, r.BOOT, EMPTY)  # Host cannot substitute a boot payload.
+            self.session.write(r.BOOT, self.session.kit.target(r.BOOT), EMPTY)  # Host cannot substitute a boot payload.
         self.assertFalse(b.changes)
         self.assertNotIn(0x1f, b.commands)
 
@@ -279,18 +291,18 @@ class RescueTests(unittest.TestCase):
                 self.b.pages.pop(MTD3, None)
                 self.b.changes.clear()
                 with self.assertRaisesRegex(RuntimeError, failure + '.*erase_attempted=1'):
-                    self.session.write(0, 0, EMPTY)
+                    self.session.write(0, self.session.kit.target(0), EMPTY)
                 self.assertEqual([p for cmd, p in self.b.changes if cmd == 0xd8], [MTD3] * 3)
                 self.assertEqual(self.b.features[0xa0], 0x38)
 
     def test_retry_just_programmed_block_not_an_unreadable_source(self):
         self.b.status[ROOT + 3] = 0x20
         with self.assertRaisesRegex(RuntimeError, 'Uncorrectable NAND ECC.*erase_attempted=0'):
-            self.session.write(64, 64, EMPTY)
+            self.session.write(64, self.kit.target(64), EMPTY)
         self.assertFalse(self.b.changes)
         self.b.status.clear()
         self.b.failure = 'first-ecc'
-        self.session.write(64, 64, EMPTY)
+        self.session.write(64, self.kit.target(64), EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT)] * 2)
         self.assertEqual(self.b.pages[ROOT], ROOTFS)
         self.assertEqual(self.b.features[0xa0], 0x38)
@@ -298,7 +310,7 @@ class RescueTests(unittest.TestCase):
     def test_new_marker_after_erase_stops_before_program_or_retry(self):
         self.b.markers[ROOT] = iter([255, 255, 0, 0])
         with self.assertRaisesRegex(RuntimeError, 'bad physical.*erase_attempted=1'):
-            self.session.write(64, 64, EMPTY)
+            self.session.write(64, self.kit.target(64), EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, ROOT)])
         self.assertEqual(self.b.features[0xa0], 0x38)
 
@@ -323,7 +335,7 @@ class RescueTests(unittest.TestCase):
 
     def test_verified_corrections_in_selector_anchor_and_written_data(self):
         self.b.status = {OTA + 3: 0x10, MTD1 + 1: 0x10, ROOT + 1: itertools.cycle([0, 0x10])}
-        self.session.write(64, 64, EMPTY)
+        self.session.write(64, self.kit.target(64), EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT)])
         self.assertEqual(self.b.reads.count(ROOT + 1), 6)
         self.assertEqual(self.b.block, run.record(run.MAIN))
@@ -370,6 +382,48 @@ class RescueTests(unittest.TestCase):
             self.session.identify()
         self.assertFalse(self.b.changes)
 
+    def test_streams_tail_before_earlier_batch_fault_without_reboot(self):
+        # The first eight blocks cannot be read. The ninth is in the next
+        # physical batch and must already be restored, not just queued.
+        self.session.kit = replace(self.kit, rootfs=ERASED * 8 + ROOTFS)
+        self.b.status[ROOT + 3] = 0x20
+        with self.assertRaisesRegex(RuntimeError, 'Uncorrectable NAND ECC'):
+            self.session.restore(mainos=True)
+        self.assertEqual(self.b.changes, [(0xd8, ROOT+512), (0x10, ROOT+512)])
+        self.assertEqual(self.b.pages[ROOT+512], ROOTFS)
+        self.assertEqual(self.b.features[0xa0], 0x38)
+        self.assertFalse(self.b.watchdog)
+        self.assertIn('do not retry', self.errors.getvalue().lower())
+        with self.assertRaisesRegex(RuntimeError, 'already used'):
+            self.session.restore()
+
+    def test_reboot_rejects_wrong_selector_chip_or_writer(self):
+        for probe, flag, chip in [(self.kit.reader, run.BACKUP, self.b.id),
+                                  (self.kit.reader, run.MAIN, 0),
+                                  (self.kit.reader, run.MAIN, 0xc222),
+                                  (self.kit.writer, run.MAIN, self.b.id),
+                                  (self.kit.main_writer, run.MAIN, self.b.id)]:
+            self.rom.load(run.ENTRY, probe)
+            result = raw_step(self.rom, run.REBOOT_RESCUE, flag, chip)
+            self.assertNotEqual(result.error, 0)
+        self.assertFalse(self.b.watchdog)
+        self.assertNotIn(0x1f, self.b.commands)
+
+    def test_stock_noop_arms_watchdog_only_after_verification(self):
+        self.b.pages = {p: self.kit.boot[p*r.PAGE:(p+1)*r.PAGE] for p in range(8)}
+        self.b.pages.update({MTD3: KERNEL, ROOT: ROOTFS})
+        self.b.block[:] = run.record(run.BACKUP)
+        self.b.uc.mem_write(0x10000020, struct.pack('<I', 1 << 18))
+        r.Rescue(self.rom, self.kit).restore()
+        self.assertEqual(self.b.watchdog, [(0x3c, 1 << 16), (4, 0), (8, 0), (0, 1024), (12, 0x1a), (4, 1)])
+        self.assertEqual(self.b.block, run.record(run.BACKUP))
+        self.assertIn('No NAND writes', self.output.getvalue())
+        self.assertNotIn(0x1f, self.b.commands)
+        self.b.failure = 'watchdog'
+        with self.assertRaisesRegex(RuntimeError, 'Images verified.*watchdog did not start'):
+            r.Rescue(self.rom, self.kit).restore()
+        self.assertFalse(self.b.changes)
+
     def test_independent_pair_failure_stops_before_boot(self):
         self.session.kit = replace(self.kit, rootfs=ROOTFS.ljust(r.BLOCK, b'\xff') + PAGE)
         self.b.failure = 'final-drift'
@@ -377,6 +431,7 @@ class RescueTests(unittest.TestCase):
             self.session.restore()
         self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT), (0xd8, MTD3), (0x10, MTD3)])
         self.assertIn('do not retry', self.errors.getvalue().lower())
+        self.assertFalse(self.b.watchdog)
 
     @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'set SPL_STOCK to exercise a complete restore')
     def test_single_session_restore_both_scopes_with_buttons_released(self):
@@ -397,9 +452,12 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(self.b.pages[ROOT+192], KERNEL)
         self.assertEqual(self.b.pages[ROOT+64], ROOTFS)
         self.assertEqual(self.session.read_boot(), stock[:r.BLOCK])
+        self.assertEqual(self.b.watchdog.count((4, 1)), 1)
         self.b.pages = {MTD3+64: MAIN[:r.PAGE]}
         self.b.changes.clear()
+        self.session = r.Rescue(self.rom, self.session.kit)
         self.session.restore(mainos=True)
+        self.assertEqual(self.b.watchdog.count((4, 1)), 2)
         self.assertEqual([p for cmd, p in self.b.changes if cmd == 0xd8],
                          [ROOT+192, ROOT+64, root_main+64, MTD1+64, 0])
         self.assertEqual(self.b.pages[MTD1+64], MAIN[:r.PAGE])
@@ -408,8 +466,9 @@ class RescueTests(unittest.TestCase):
         self.assertFalse(set(self.b.reads).intersection(p+1 for p in bad))
         self.assertNotIn(ROOT + 4*64 + 5, self.b.reads)
         self.b.changes.clear()
-        self.session.restore(mainos=True)
+        r.Rescue(self.rom, self.session.kit).restore(mainos=True)
         self.assertFalse(self.b.changes)
+        self.assertEqual(self.b.watchdog.count((4, 1)), 3)
 
     @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'set SPL_STOCK to test all factory NAND IDs')
     def test_actual_factory_table_and_all_probe_ids(self):
@@ -420,7 +479,7 @@ class RescueTests(unittest.TestCase):
                 run.require_boot_support(stock, chip)
                 self.session.chip = self.b.id = chip
                 self.b.pages.pop(MTD3, None)
-                self.session.write(0, 0, EMPTY)
+                self.session.write(0, self.session.kit.target(0), EMPTY)
                 self.assertEqual(self.b.pages[MTD3], KERNEL)
         with self.assertRaisesRegex(RuntimeError, 'refusing'):
             run.require_boot_support(stock, 0xe5b2)
@@ -436,13 +495,13 @@ class RescueTests(unittest.TestCase):
             self.assertEqual(r.classify(stock[:end] + ERASED[end:], stock), 'interrupted')
         with patch.object(self.b, 'id', 0xe5b2), patch.object(self.session, 'chip', 0xe5b2):
             with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
-                self.session.write(r.BOOT, r.BOOT, EMPTY)
+                self.session.write(r.BOOT, self.session.kit.target(r.BOOT), EMPTY)
         self.b.pages[MTD1-1] = bytes(r.PAGE)
         with self.assertRaisesRegex(RuntimeError, 'boot changed.*erase_attempted=0'):
-            self.session.write(r.BOOT, r.BOOT, EMPTY)
+            self.session.write(r.BOOT, self.session.kit.target(r.BOOT), EMPTY)
         del self.b.pages[MTD1-1]
         self.assertFalse(self.b.changes)
-        self.session.write(r.BOOT, r.BOOT, EMPTY)
+        self.session.write(r.BOOT, self.session.kit.target(r.BOOT), EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, 0)] + [(0x10, i) for i in (*range(9), 11)])
         self.rom.load(run.ENTRY, self.kit.reader)
         self.assertEqual(self.session.read_boot(), stock[:r.BLOCK])

@@ -2,7 +2,7 @@
 // DISC X2000 mask ROM. The caller authenticates the kit and enforces the NAND allowlist.
 export const BASE = 0xb2401000, ENTRY = 0xb2401800, READBACK = 0xa0400000;
 export const READ_RESCUE = 0x52534352, WRITE_RESCUE = 0x52534357;
-export const SCAN_RESCUE = 0x5253434d;
+export const SCAN_RESCUE = 0x5253434d, REBOOT_RESCUE = 0x52534342;
 const INCOMING = 0xa0600000, BLOCK = 128 << 10, BOOT = 264, MAIN = 280, END = 1368;
 const SRAM_END = 0xb2404000, CHUNK = 16 << 10;
 const REQUEST = 0x31514552, DONE = 0x314e4f44, MESSAGE = 64;
@@ -27,8 +27,9 @@ const ERRORS = [
     'Recovery kernel SHA-256 mismatch', 'insufficient good MainOS blocks',
     'SPL ECC not clean', 'NAND protection already off; power cycle first',
     'SPL is no longer stock', 'on-device Custom SPL hash mismatch', 'Uncorrectable NAND ECC',
-    'Block changed since inspection', 'Block transfer SHA-256 mismatch',
+    'Block changed before erase', 'Block transfer SHA-256 mismatch',
     'boot changed or not eligible for stock restore', 'Stock kernel identity mismatch',
+    'watchdog did not start',
 ];
 
 function input({status, data}, size) {
@@ -44,6 +45,7 @@ function checkRequest(command, index, chip) {
     if (!isChip(chip) && !(chip === 0 && command === READ_RESCUE && index === BOOT))
         throw new Error('Invalid or missing NAND ID');
     if (command === SCAN_RESCUE && (index === 0 || index === MAIN)) return;
+    if (command === REBOOT_RESCUE && [1, 2, 3].includes(index)) return;
     if (Number.isInteger(index) && index >= 0) {
         const base = index & 0xffff;
         if (command === READ_RESCUE && index < (255 << 16) && base < END && base % 8 === 0 &&
@@ -73,7 +75,9 @@ function reply(bytes, args) {
     if (((held | bouncing) & ~KEYS) || (held & bouncing)) fail('Invalid button state');
     if (!isChip(chip) || (expected && chip !== expected)) fail('Unexpected NAND ID');
     // pb is the ECC block mask, pe the count across up to two physical reads.
-    if (command === SCAN_RESCUE) {
+    if (command === REBOOT_RESCUE) {
+        if (flag !== index || pb || pe) fail('Invalid reboot acknowledgement');
+    } else if (command === SCAN_RESCUE) {
         if (pb || pe) fail('Invalid marker scan status');
     } else if (command === READ_RESCUE) {
         let count = 0, returned = 8;
@@ -253,7 +257,8 @@ export class WebRom {
         [REQUEST, ...args].forEach((value, i) => view.setUint32(i * 4, value, true));
         await this.#transfer(BASE, bytes);
         await this.#control(4, ENTRY);
-        const delay = command === SCAN_RESCUE ? 600 : command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
+        const delay = command === REBOOT_RESCUE ? 20 : command === SCAN_RESCUE ? 600 :
+            command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
         await this.#wait(null, delay);
         return reply(await this.#read(BASE, MESSAGE), args);
     }

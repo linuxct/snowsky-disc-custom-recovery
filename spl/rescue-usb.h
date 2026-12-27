@@ -13,6 +13,24 @@ _Static_assert(MAIN_START == 16 && MAIN_COUNT == 1088 && READ_BATCH == 8, "rescu
 #ifdef READ_RESCUE
 #define RESCUE_CMD 0x52534352u
 #define RESCUE_SCAN 0x5253434du
+#define RESCUE_REBOOT 0x52534342u
+
+/* Cloner's VR_REBOOT (0x16) is a U-Boot gadget request, not a ROM
+ * command. Use XBurst2's _machine_restart watchdog here, allowing
+ * about two seconds instead of 4 ms for the ROM to return our ACK. */
+static int rescue_reboot(void) {
+    volatile u32 *clkgr = (volatile u32 *)0xb0000020u;
+    volatile u32 *tcu = (volatile u32 *)0xb0002000u;
+    *clkgr &= ~(1u << 18);           /* enable TCU */
+    tcu[0x3c / 4] = 1u << 16;        /* TSCR: start watchdog clock */
+    tcu[0x04 / 4] = 0;               /* TCER: stop before reprogramming */
+    tcu[0x08 / 4] = 0;               /* TCNT */
+    tcu[0x00 / 4] = 1024;            /* TDR */
+    tcu[0x0c / 4] = (3u << 3) | 2u;  /* TCSR: RTC / 64 */
+    tcu[0x04 / 4] = 1;
+    __asm__ volatile("sync" ::: "memory");
+    return (tcu[0x04 / 4] & 1) ? OK : REBOOT_FAILED;
+}
 
 /* One bit per physical block, LSB first. No data reads from bad blocks.
  * Neither the SPL nor the selector is a relocatable image. */
@@ -141,7 +159,8 @@ static int rescue_io(const struct chip *chip, u32 protection) {
 #ifdef READ_RESCUE
     /* Only the first read-only boot batch may discover the chip. This
      * cannot use INSPECT: a torn boot block can lack its layout page. */
-    if (M->expected_id != chip->id && (M->expected_id || M->expected != BOOT_INDEX))
+    if (M->expected_id != chip->id &&
+        (M->expected_id || M->command != RESCUE_CMD || M->expected != BOOT_INDEX))
         return BAD_REQUEST;
 #else
     if (M->expected_id != chip->id) return BAD_REQUEST;
@@ -162,6 +181,10 @@ static int rescue_io(const struct chip *chip, u32 protection) {
         M->pb = M->pe = 0;
     }
 #ifdef READ_RESCUE
+    if (M->command == RESCUE_REBOOT) {
+        if (M->expected != M->flag || chip->id == DISC_KERNEL_ONLY_ID) return CHANGED;
+        return rescue_reboot();
+    }
     if (M->command == RESCUE_SCAN) return rescue_scan(chip, M->expected);
     return rescue_read(chip, M->expected);
 #else

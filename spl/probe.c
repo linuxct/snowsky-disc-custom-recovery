@@ -49,7 +49,8 @@ enum error { OK, BAD_REQUEST, IO, CHIP, CONFIG, ECC, BAD_BLOCK, LAYOUT,
              RECORD, CHANGED, BUTTON, UNLOCK, ERASE, PROGRAM, VERIFY, RELOCK,
              MARKER, SPACE, PENDING, NOT_LOADED, KEY_CHANGED, MAIN_HASH, RECOVERY_HASH,
              MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE,
-             RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA, RESCUE_BOOT, RESCUE_MAIN };
+             RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA, RESCUE_BOOT, RESCUE_MAIN,
+             REBOOT_FAILED };
 
 struct mailbox {
     u32 magic, nonce, command, expected, expected_id;
@@ -294,7 +295,7 @@ static int inspect(void) {
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
 #ifdef READ_RESCUE
-    if (M->command == RESCUE_SCAN) return rescue_io(chip, protection);
+    if (M->command == RESCUE_SCAN || M->command == RESCUE_REBOOT) return rescue_io(chip, protection);
 #endif
 #ifdef RESCUE
     if (M->command == RESCUE_CMD) return rescue_io(chip, protection);
@@ -398,6 +399,7 @@ void probe(void) {
 #endif
 #ifdef READ_RESCUE
     case RESCUE_SCAN:
+    case RESCUE_REBOOT:
 #endif
 #ifdef RESCUE
     case RESCUE_CMD:

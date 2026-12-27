@@ -70,7 +70,7 @@ def build(discfw, releases):
         for path in (pack_rescue.OUTPUT, pack_rescue.OUTPUT.with_suffix('.zip.sha256')):
             shutil.copyfile(path, dest / path.name)
         modules = sorted(MODULES.glob('*.mjs'))
-        catalog = json.dumps({'protocol': 3, 'versions': versions[::-1],
+        catalog = json.dumps({'protocol': 4, 'versions': versions[::-1],
                               'modules': {p.name: ota.digest(p) for p in modules}},
                              sort_keys=True, separators=(',', ':')).encode()
         build_id = sha256(catalog).hexdigest()
