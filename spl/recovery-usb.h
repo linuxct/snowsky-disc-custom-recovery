@@ -69,10 +69,14 @@ struct approval {
     u32 index, inverse, flag;
     u8 before[32], after[32];
 #ifdef WRITE_RESCUE
-    u8 boot[32], main_prefix[32];
+    u8 boot[32], kernel_prefix[32];
+    u32 identity_slot;
 #endif
 };
 #define APPROVAL ((const struct approval *)0xb2401040u)
+#ifdef WRITE_RESCUE
+_Static_assert(sizeof(struct approval) == 144, "rescue host approval layout");
+#endif
 
 static int matches(const u32 *data, const u8 *expected) {
     struct sha256 ctx;

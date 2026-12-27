@@ -20,6 +20,8 @@ CURL = ['curl', '-fsSL', '--proto', '=https', '--max-time', '300']
 BUILD = Path('.build')
 STOCK = BUILD / 'stock-recovery.squashfs'
 STOCK_KERNEL = BUILD / 'stock-recovery-kernel.bin'
+MAIN_KERNEL = BUILD / 'stock-main-kernel.bin'
+MAIN_ROOT = BUILD / 'stock-main.squashfs'
 OTA_SPL = BUILD / 'stock-boot.bin'
 METADATA = BUILD / 'recovery/ota.json'
 
@@ -91,6 +93,8 @@ def extract(archive, work, tag):
     rec = component_images(rec_dir, recovery)
     if int(rec['rootfs']['img_size']) > 24 << 20:
         raise ValueError('Stock Recovery exceeds safe size')
+    if int(main['rootfs']['img_size']) > 120 << 20:
+        raise ValueError('Stock MainOS exceeds safe size')
     if any(not 64 < int(component['kernel']['img_size']) <= 8 << 20 for component in (main, rec)):
         raise ValueError('Invalid kernel size')
 
@@ -102,11 +106,12 @@ def extract(archive, work, tag):
         raise ValueError('Ambiguous or unsupported OTA boot images')
     rootfs = decrypt_component(rec_dir, work / 'recovery', recovery)
     (work / 'recovery' / rec['kernel']['img_name']).replace(work / STOCK_KERNEL.name)
+    main_rootfs = decrypt_component(main_dir, work / 'main_os', version)
+    (work / 'main_os' / main['kernel']['img_name']).replace(work / MAIN_KERNEL.name)
+    main_rootfs.replace(work / MAIN_ROOT.name)
     spl_source = 'verified-factory-profile'
     if extra:
         component, kind, image = extra[0]
-        if component == 'main_os':
-            decrypt_component(main_dir, work / component, version)
         boot = work / component / image['img_name']
         verify_spl(boot)
         boot.replace(work / OTA_SPL.name)
@@ -114,13 +119,13 @@ def extract(archive, work, tag):
     return rootfs, dict(recovery_version=recovery, stock_sha=rec['rootfs']['img_sha256'].lower(),
                         kernel_sha=rec['kernel']['img_sha256'].lower(), spl_source=spl_source,
                         main_kernel_sha=main['kernel']['img_sha256'].lower(),
+                        main_root_sha=main['rootfs']['img_sha256'].lower(),
                         main_kernel_size=int(main['kernel']['img_size']))
 
 
-def prepare(release):
+def prepare(release, archive=BUILD / 'ota.zip'):
     tag, url, sha = select_asset(release)
     print(f'Using DISC OTA {tag}: {url}', flush=True)
-    archive = BUILD / 'ota.zip'
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         work = Path(tmp)
         if not archive.exists() or digest(archive) != sha:
@@ -131,7 +136,9 @@ def prepare(release):
             download.replace(archive)
         stock, info = extract(archive, work, tag)
         info.update(tag=tag, url=url, ota_sha=sha)
-        inputs = [(stock, STOCK, info['stock_sha']), (work / STOCK_KERNEL.name, STOCK_KERNEL, info['kernel_sha'])]
+        inputs = [(stock, STOCK, info['stock_sha']), (work / STOCK_KERNEL.name, STOCK_KERNEL, info['kernel_sha']),
+                  (work / MAIN_KERNEL.name, MAIN_KERNEL, info['main_kernel_sha']),
+                  (work / MAIN_ROOT.name, MAIN_ROOT, info['main_root_sha'])]
         if info['spl_source'].startswith('ota/'):
             inputs.append((work / OTA_SPL.name, OTA_SPL, factory.STOCK_SHA))
         for src, dst, expected in inputs:

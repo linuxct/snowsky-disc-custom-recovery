@@ -9,7 +9,7 @@ import zipfile
 
 from fiio_extract_rootfs import OTA_KEY
 from check_snowsky_ota import OtaCheckError
-from ota import REPO, STOCK_KERNEL, extract, select_asset
+from ota import MAIN_KERNEL, MAIN_ROOT, REPO, STOCK_KERNEL, extract, select_asset
 
 
 def asset(name):
@@ -72,10 +72,9 @@ class Components(unittest.TestCase):
                     sha = sha256(data).hexdigest()
                     manifest += (f'\nimg_type={kind}\nimg_name={kind}.bin\nimg_size={len(data)}\n'
                                  f'img_sha256={sha}\n')
-                    if component == 'recovery':
-                        z.writestr(f'{prefix}ota_sha256_{kind}.bin.{sha}.enc', encrypt(sha.encode()))
-                        chunk = b'wrong' if corrupt and kind == 'rootfs' else data
-                        z.writestr(f'{prefix}{kind}.bin.0000.{sha}.enc', encrypt(chunk))
+                    z.writestr(f'{prefix}ota_sha256_{kind}.bin.{sha}.enc', encrypt(sha.encode()))
+                    chunk = b'wrong' if corrupt == component and kind == 'rootfs' else data
+                    z.writestr(f'{prefix}{kind}.bin.0000.{sha}.enc', encrypt(chunk))
                 z.writestr(prefix + 'ota_update.in.enc', encrypt(manifest.encode()))
         return extract(archive, self.work, '3.05')
 
@@ -87,6 +86,9 @@ class Components(unittest.TestCase):
         self.assertEqual(info['kernel_sha'], sha256(b'recovery' * 128).hexdigest())
         self.assertEqual(info['main_kernel_sha'], sha256(b'main' * 128).hexdigest())
         self.assertEqual(info['main_kernel_size'], 512)
+        self.assertEqual((self.work / MAIN_KERNEL.name).read_bytes(), b'main' * 128)
+        self.assertEqual((self.work / MAIN_ROOT.name).read_bytes(), self.image)
+        self.assertEqual(info['main_root_sha'], sha256(self.image).hexdigest())
         self.assertEqual(info['recovery_version'], 29)
         self.assertEqual(info['spl_source'], 'verified-factory-profile')
 
@@ -96,7 +98,11 @@ class Components(unittest.TestCase):
 
     def test_bad_chunk(self):
         with self.assertRaisesRegex(OtaCheckError, 'chunk SHA-256 mismatch'):
-            self.unpack(corrupt=True)
+            self.unpack(corrupt='recovery')
+
+    def test_bad_main_chunk(self):
+        with self.assertRaisesRegex(OtaCheckError, 'chunk SHA-256 mismatch'):
+            self.unpack(corrupt='main_os')
 
     def test_unknown_bootloader_cannot_inherit_factory_patch(self):
         with self.assertRaisesRegex(ValueError, 'factory mtd0'):

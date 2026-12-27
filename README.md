@@ -27,13 +27,19 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 
 ## Emergency rescue
 
-Use a computer if the DISC won't boot after a bootloader or Recovery write. **This restores the factory SPL, Recovery kernel and Recovery filesystem only.** It does not repair MainOS, erase userdata or clear a pending update.
+**[Open the WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/#rescue)** in Chrome on a computer or an Android device with USB host support. Use a data cable and stable power. On Windows, use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the Mask ROM device **`A108:EAEF`** only.
 
-> Experimental. Only `c892` has been tested on hardware. Unknown chips, unrecognized boot images or bad blocks stop the restore. Don't bypass these checks.
+1. Choose a FiiO firmware and **Prepare firmware**. Rescue restores the factory **SPL and Recovery** (kernel and filesystem). Select **Also restore MainOS** only to replace your installed OS with the selected stock kernel and filesystem. No automatic backup.
+2. Power off the DISC. Hold **VOL−**, connect USB, then release VOL−. The screen stays blank in Mask ROM. Disconnect other DISC players.
+3. **Connect and inspect** is read-only. Check the proposed changes, then type the confirmation and follow the **PLAY** prompts. Leave the tab open and USB connected until verification finishes.
 
-1. Download **`sdcr-rescue.zip`** and **`sdcr-rescue.zip.sha256`** together from the [installer release](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases) or [SDCR release](https://github.com/linuxct/snowsky-disc-custom-recovery/releases). Compare the ZIP's SHA-256 with the published checksum. Extract the **whole** ZIP, including `.build`, to a new folder.
-2. Power off, hold **VOL−**, connect a USB data cable to the computer, then release VOL−. The screen stays dark in mask ROM. Disconnect other DISC players.
-3. With Python 3.9+ installed, open a terminal in the extracted folder. Run the commands for your system. The first run without options inspects the player **without writing**.
+> Experimental. USB rescue refuses `e5b2`, unknown NAND, bad blocks and unrecognized layouts. A torn SPL needs a matching stock kernel to identify the player. This is not a blank-chip programmer. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
+
+If you have an unsupported DISC and are comfortable sharing it, please attach **only your original SPL backup** from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Never upload userdata. The flasher doesn't upload your backup.
+
+### Offline scripts
+
+Download [sdcr-rescue.zip](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/sdcr-rescue.zip) and its [SHA-256](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/sdcr-rescue.zip.sha256) together. Verify the ZIP, then extract **everything**, including `.build`, to a new folder. Use Python 3.9+ and enter Mask ROM as above. The scripts use the FiiO version in `sources.txt`. Without `--restore` they only inspect.
 
 **macOS / Linux**
 
@@ -44,7 +50,7 @@ python3 -m pip install pyusb==1.3.1 libusb-package
 sh rescue.sh
 ```
 
-**Windows (Command Prompt)** — Use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the mask-ROM device **`A108:EAEF`** only.
+**Windows (Command Prompt)**
 
 ```bat
 py -3 -m venv ..\sdcr-env
@@ -53,8 +59,13 @@ python -m pip install pyusb==1.3.1 libusb-package
 rescue.cmd
 ```
 
-**Restore:** If inspection passes and repairs are needed, power off and enter mask ROM again. Run **`sh rescue.sh --restore`** or **`rescue.cmd --restore`**. Type `RESTORE DISC` and hold **PLAY** when prompted. Release and hold again if asked to restore the SPL.
+Add `--mainos` for a read-only inspection including MainOS. Power off and enter Mask ROM again before restoring. Use `rescue.cmd` instead of `sh rescue.sh` on Windows.
 
-Keep USB connected until all three images verify. If verification fails, **stop** and save the terminal output. On success, power off and restart. If Recovery was pending, FiiO's updater may still start.
+| Restore | Command | Type when prompted |
+| --- | --- | --- |
+| SPL and Recovery | `sh rescue.sh --restore` | `RESTORE DISC` |
+| SPL, Recovery and MainOS | `sh rescue.sh --restore --mainos` | `RESTORE DISC AND MAINOS` |
+
+Release and hold **PLAY** for each requested stage. The SPL is written last, only if needed. If verification fails, **stop** and save the error. Don't retry blindly. On success, power off and restart.
 
 [AGPL-3.0](LICENSE) · USB rescue uses [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). FiiO firmware is separate from the project license.

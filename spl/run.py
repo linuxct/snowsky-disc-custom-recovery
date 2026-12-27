@@ -59,9 +59,9 @@ ERRORS = ('OK', 'invalid request', 'NAND I/O', 'unsupported or unreadable NAND',
           'mtd3 recovery kernel SHA-256 mismatch (expected 2.73)',
           'insufficient good blocks in mtd1', 'mtd0 ECC not clean',
           'NAND protection already off; power cycle first', 'mtd0 is no longer stock',
-          'on-device Custom SPL hash mismatch', 'Recovery ECC not clean',
-          'Recovery changed since backup', 'Recovery transfer SHA-256 mismatch',
-          'boot changed or not eligible for stock restore', 'MainOS identity mismatch')
+          'on-device Custom SPL hash mismatch', 'NAND ECC not clean',
+          'Block changed since backup', 'Block transfer SHA-256 mismatch',
+          'boot changed or not eligible for stock restore', 'Stock kernel identity mismatch')
 
 
 class Result(NamedTuple):
@@ -307,11 +307,8 @@ def read_mtd0(rom, chip=0):
 def require_boot_support(image, chip):
     # The verified 2.73 FiiO SPL's own NAND table is narrower than Linux's.
     # A probe being able to program a chip doesn't mean the SPL can boot it.
-    table = memoryview(image)[0x3e50:factory.BODY.stop]
-    for page, vendor, _, device in struct.iter_unpack('<HBBH6x', table):
-        if page == 2048 and vendor == chip >> 8 and device == (chip & 255):
-            return
-    raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}; refusing boot block write')
+    if chip not in CHIPS or chip not in factory.boot_chips(image):
+        raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}; refusing boot block write')
 
 
 def install_custom_spl(rom, rescue):

@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import struct
 import sys
 
 SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/custom-spl-patch.bin'
@@ -17,6 +18,13 @@ START, END = 0x2940, 0x2a0c
 BODY = slice(0x800, 0x40e4)
 # X2000 Programming Manual, table 40-4. The header covers both other CRCs.
 CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
+
+
+def boot_chips(image):
+    """IDs in the verified factory SPL's 2048-byte page table."""
+    entries = struct.iter_unpack('<HHHH4x', memoryview(image)[0x3e50:BODY.stop])
+    return {vendor << 8 | device for page, vendor, device, _ in entries
+            if page == 2048 and vendor < 256 and device < 256}
 
 
 def crc7(data):

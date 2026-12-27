@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Package only the DISC's factory boot image and the two matching OTA Recovery images."""
+"""Package the verified DISC SPL and matching Recovery and MainOS pairs."""
 import os
 from pathlib import Path
 import shutil
@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from ota import BUILD, CURL, OTA_SPL, STOCK, STOCK_KERNEL, digest, verified_inputs
+from ota import BUILD, CURL, MAIN_KERNEL, MAIN_ROOT, OTA_SPL, STOCK, STOCK_KERNEL, digest, verified_inputs
 from spl import factory
 
 DISKOS = 'e0bc4785e9011e4197d12e813d0fcd87c6f4d8b3'
@@ -40,9 +40,14 @@ def stage(root, discfw):
     (root / 'stock-boot.bin').write_bytes(factory.read_stock(path))
     shutil.copyfile(STOCK, root / 'stock-recovery.squashfs')
     shutil.copyfile(STOCK_KERNEL, root / STOCK_KERNEL.name)
+    for path, key in ((MAIN_KERNEL, 'main_kernel_sha'), (MAIN_ROOT, 'main_root_sha')):
+        if digest(path) != source[key]:
+            raise ValueError(f'{path.name} no longer matches the verified OTA')
+        shutil.copyfile(path, root / path.name)
     (root / 'stock_hashes.py').write_text(
         f'KERNEL_SHA = {source["kernel_sha"]!r}\nROOTFS_SHA = {source["stock_sha"]!r}\n'
-        f'MAIN_KERNEL_SHA = {source["main_kernel_sha"]!r}\nMAIN_KERNEL_SIZE = {source["main_kernel_size"]}\n')
+        f'MAIN_KERNEL_SHA = {source["main_kernel_sha"]!r}\nMAIN_KERNEL_SIZE = {source["main_kernel_size"]}\n'
+        f'MAIN_ROOT_SHA = {source["main_root_sha"]!r}\n')
 
     for name in ('rescue.py', 'rescue.cmd', 'rescue.sh'):
         shutil.copyfile(Path('rescue') / name, root / name)
@@ -53,7 +58,7 @@ def stage(root, discfw):
     for name in ('run.py', 'stock.py', 'factory.py', 'nand_profiles.h'):
         shutil.copyfile(Path('spl') / name, root / 'spl' / name)
     (root / BUILD / 'spl').mkdir(parents=True)
-    for name in ('rescue-read.bin', 'rescue-write.bin'):
+    for name in ('rescue-read.bin', 'rescue-write.bin', 'rescue-main.bin'):
         image = BUILD / 'spl' / name
         if digest(image) != image.with_suffix('.bin.sha256').read_text().split()[0]:
             raise ValueError(f'Unexpected rescue probe: {name}')
@@ -68,7 +73,7 @@ def stage(root, discfw):
                '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986')
     (root / 'sources.txt').write_text(
         f'SDCR: https://github.com/linuxct/snowsky-disc-custom-recovery/tree/{os.getenv("GITHUB_SHA", "main")}\n'
-        f'FiiO Recovery v{source["recovery_version"]}: {source["url"]}\n'
+        f'FiiO {source["tag"]}, Recovery v{source["recovery_version"]}: {source["url"]}\n'
         f'OTA SHA-256: {source["ota_sha"]}\nFiiO boot: {source["spl_source"]}\n'
         f'diskOS USB DDR stage (RAM only): https://github.com/b0hemia/diskos/tree/{DISKOS}/spl-src\n'
         f'discfw NAND and SHA-256: https://github.com/olegantonyan/discfw/tree/{discfw}/flasher-app/writer\n')

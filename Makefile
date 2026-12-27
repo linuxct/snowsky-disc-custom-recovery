@@ -66,20 +66,25 @@ $(SPL_DIR)/read-recovery.bin: SPL_VARIANT := -DREAD_RECOVERY
 $(SPL_DIR)/write-recovery.bin: SPL_VARIANT := -DWRITE_RECOVERY
 $(SPL_DIR)/write-recovery.bin: $(SPL_HASH)
 
-.PHONY: rescue-probes rescue-test
-RESCUE_USB := $(addprefix $(SPL_DIR)/,rescue-read.bin rescue-write.bin)
+.PHONY: rescue-probes rescue-test rescue-web
+RESCUE_USB := $(addprefix $(SPL_DIR)/,rescue-read.bin rescue-write.bin rescue-main.bin)
 $(RESCUE_USB): spl/recovery-usb.h spl/rescue-usb.h
 $(SPL_DIR)/rescue-read.bin: SPL_VARIANT := -DREAD_RESCUE
 $(SPL_DIR)/rescue-write.bin: SPL_VARIANT := -DWRITE_RESCUE
-$(SPL_DIR)/rescue-write.bin: spl/boot-block.h $(SPL_HASH)
+$(SPL_DIR)/rescue-main.bin: SPL_VARIANT := -DWRITE_RESCUE -DRESCUE_MAINOS
+$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_HASH)
 rescue-probes: $(RESCUE_USB)
 rescue-test: rescue-probes
 	$(SPL_PYTHON) tests/test_rescue.py
 
+# The Pages job supplies the pinned firmware-archive parser, not the LVGL SDK.
+rescue-web: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
+	$(OTA_PYTHON) web_rescue.py "$(SPL_REV)" .build/web-releases.json
+
 $(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
-	if [[ ! '$(@F)' =~ ^(set-recovery|install-custom-spl|write-recovery|rescue-write)\.bin$$ ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
+	if [[ ! '$(@F)' =~ ^(set-recovery|install-custom-spl|write-recovery|rescue-write|rescue-main)\.bin$$ ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi
 	$(CROSS)objcopy -O binary $(@:.bin=.elf) $@
 	sha256sum $@ > $@.sha256
 

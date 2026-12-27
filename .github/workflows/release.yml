@@ -39,6 +39,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/linuxct/snowsky-disc-firmware-archive/releases/latest > "$RUNNER_TEMP/ota-release.json"
 
+      - name: Test WebUSB transactions without a player
+        run: node --test tests/*.test.mjs
+
       - name: Install build and emulation dependencies
         run: |
           sudo apt-get update
@@ -169,7 +172,7 @@ jobs:
           cat > notes.md <<'NOTES'
           **Recovery**: Use the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) and choose **Install SDCR**. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
 
-          **Emergency rescue**: `sdcr-rescue.zip` contains the stock bootloader and both original Recovery images. [Read the compatibility checks and instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) before using it. It does not restore MainOS. Verify the ZIP with `sdcr-rescue.zip.sha256`.
+          **Emergency rescue**: Open the [WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/#rescue) or verify `sdcr-rescue.zip` against `sdcr-rescue.zip.sha256` and use the [offline instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue). Rescue restores the factory SPL and Recovery by default. Replacing MainOS is optional. Not for NAND `e5b2`.
 
           **Custom SPL**: Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
 

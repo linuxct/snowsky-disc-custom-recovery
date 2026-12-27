@@ -36,7 +36,7 @@ $(R)/inputs: recovery/inputs.sh
 # Resolve once per build, including incremental releases. The verified ZIP
 # is cached; unchanged outputs keep their timestamps.
 .PHONY: refresh-ota
-$(OTA_INFO) .build/stock-recovery.squashfs $(STOCK_KERNEL) &: refresh-ota ota.py $(SPL_DIR)/custom-spl-patch.bin | $(R)/inputs
+$(OTA_INFO) .build/stock-recovery.squashfs $(STOCK_KERNEL) .build/stock-main-kernel.bin .build/stock-main.squashfs &: refresh-ota ota.py $(SPL_DIR)/custom-spl-patch.bin | $(R)/inputs
 	$(OTA_PYTHON) ota.py
 	if [[ "$(STOCK)" != .build/stock-recovery.squashfs ]]; then cmp "$(STOCK)" .build/stock-recovery.squashfs; fi
 
@@ -189,7 +189,7 @@ recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-r
 	bash tests/test_mount_ubifs.sh
 
 .PHONY: rescue-kit
-rescue-kit: rescue-probes $(OTA_INFO) $(STOCK_KERNEL) $(STOCK)
+rescue-kit: rescue-probes $(OTA_INFO) $(STOCK_KERNEL) $(STOCK) .build/stock-main-kernel.bin .build/stock-main.squashfs
 	$(OTA_PYTHON) pack_rescue.py "$(SPL_REV)"
 
 # These files use public inputs only. The rescue ZIP is staged separately.
