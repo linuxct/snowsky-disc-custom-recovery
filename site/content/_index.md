@@ -48,9 +48,9 @@ If the Disc won't boot, you can restore it over USB from Chrome on a computer or
 
 **Prefer offline scripts?** Download the [rescue ZIP](rescue/sdcr-rescue.zip) and [SHA-256](rescue/sdcr-rescue.zip.sha256), then follow the [Windows, macOS or Linux instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#offline-scripts).
 
-Both methods restore FiiO's SPL and Recovery (kernel and filesystem). **Also restore MainOS** replaces your installed firmware as well. Neither method writes userdata or clears a pending update. Keep USB connected until verification finishes. If anything fails, stop and save the error.
+Both methods restore FiiO's SPL and Recovery (kernel and filesystem). **Also restore MainOS** replaces your installed firmware as well. Keep USB connected until verification finishes. **The Disc then reboots automatically**, even if everything already matched. Rescue leaves userdata and the boot selector alone, so a pending update can still run.
 
-Rescue skips marked bad blocks in each kernel and filesystem and double-checks corrected reads. It stops if the block map changes, an image no longer fits or required data can't be read reliably. The SPL has a fixed location and can't be moved to another block.
+Rescue checks available space, skips marked bad blocks and replaces differing blocks as it finds them. It double-checks corrected reads, verifies changed images and writes the SPL last, only if needed. If flashing or verification fails, the Disc won't reboot automatically. Stop and save the error.
 
 Unknown layouts and NAND `e5b2` are unsupported. If you have an unsupported Disc and don't mind sharing it, please attach the original SPL backup from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Please don't upload userdata.
 
