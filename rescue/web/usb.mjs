@@ -4,7 +4,7 @@ export const BASE = 0xb2401000, ENTRY = 0xb2401800, READBACK = 0xa0400000;
 export const READ_RESCUE = 0x52534352, WRITE_RESCUE = 0x52534357;
 const INCOMING = 0xa0600000, BLOCK = 128 << 10, BOOT = 264, MAIN = 280, END = 1368;
 const SRAM_END = 0xb2404000, CHUNK = 16 << 10;
-const SAMPLE = 0, REQUEST = 0x31514552, DONE = 0x314e4f44, MESSAGE = 64;
+const REQUEST = 0x31514552, DONE = 0x314e4f44, MESSAGE = 64;
 const PLAY = 1 << 15, KEYS = 7 << 13;
 const FLAGS = ['', 'ota:kernel', 'ota:kernel2', 'ota:backup'];
 const DISC = {vendorId: 0xa108, productId: 0xeaef};
@@ -43,7 +43,6 @@ function checkRequest(command, index, chip) {
     if (!isChip(chip) && !(chip === 0 && command === READ_RESCUE && index === BOOT))
         throw new Error('Invalid or missing NAND ID');
     if (Number.isInteger(index) && index >= 0 && index < END) {
-        if (command === SAMPLE && FLAGS[index]) return;
         if (command === READ_RESCUE && index % 8 === 0) return;
         if (command === WRITE_RESCUE && (index <= BOOT || index >= MAIN)) return;
     }
@@ -66,23 +65,17 @@ function reply(bytes, args) {
         fail(reason);
     }
     if (erased !== Number(command === WRITE_RESCUE)) fail('Invalid erase acknowledgement');
-    if (!FLAGS[flag] || (command === SAMPLE && flag !== index)) fail('Invalid flag reply');
+    if (!FLAGS[flag]) fail('Invalid flag reply');
     if (((held | bouncing) & ~KEYS) || (held & bouncing)) fail('Invalid button state');
-    if (command === SAMPLE) {
-        // SAMPLE never touches NAND. Stable keys must agree with the final active-low GPIO read.
-        if (chip || held !== (~pb & KEYS & ~bouncing)) fail('Invalid GPIO sample');
+    if (!isChip(chip) || (expected && chip !== expected)) fail('Unexpected NAND ID');
+    // pb is the ECC block mask, pe the count across up to two physical reads.
+    if (command === READ_RESCUE) {
+        let count = 0;
+        for (let bits = pb; bits; bits &= bits - 1) ++count;
+        if (pb > 255 || pe < count || pe > count * 64) fail('Invalid read ECC status');
     } else {
-        if (!isChip(chip) || (expected && chip !== expected)) fail('Unexpected NAND ID');
-        // For rescue I/O pb is an ECC block mask, pe a corrected page count. A writer
-        // may accumulate two reads, including a clean second read (pb=0, pe>0).
-        if (command === READ_RESCUE) {
-            let count = 0;
-            for (let bits = pb; bits; bits &= bits - 1) ++count;
-            if (pb > 255 || pe < count || pe > count * 64) fail('Invalid read ECC status');
-        } else {
-            if (pb > 1 || pe < 2 * pb || pe > (pb + 1) * 64) fail('Invalid write ECC status');
-            if (index === BOOT && (held !== PLAY || bouncing || pb || pe)) fail('Unsafe boot write reply');
-        }
+        if (pb > 1 || pe < 2 * pb || pe > (pb + 1) * 64) fail('Invalid write ECC status');
+        if (index === BOOT && (pb || pe)) fail('Unsafe boot write reply');
     }
     const selected = FLAGS[held & PLAY ? 2 : flag];
     for (let i = 0; i < 12; ++i)
@@ -253,7 +246,7 @@ export class WebRom {
         [REQUEST, ...args].forEach((value, i) => view.setUint32(i * 4, value, true));
         await this.#transfer(BASE, bytes);
         await this.#control(4, ENTRY);
-        const delay = command === SAMPLE ? 10 : command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
+        const delay = command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
         await this.#wait(null, delay);
         return reply(await this.#read(BASE, MESSAGE), args);
     }
@@ -262,21 +255,4 @@ export class WebRom {
         return this.#run(() => this.#step(command, index, chip));
     }
 
-    async waitForPlay(flag, chip) {
-        return this.#run(() => this.#wait(async () => {
-            let released = false, previous, repeats = 0;
-            for (;;) {
-                const {held, bouncing, pe} = await this.#step(SAMPLE, flag, chip);
-                const state = held | (pe >>> 31);
-                repeats = bouncing ? 0 : previous === state ? repeats + 1 : 1;
-                previous = state;
-                if (repeats >= 4) {
-                    if (!held) released = true;
-                    else if (released && held === PLAY) return;
-                    else released = false;
-                }
-                await this.#wait(null, 70);
-            }
-        }, 60000, 'Button test timed out; no write requested'));
-    }
 }

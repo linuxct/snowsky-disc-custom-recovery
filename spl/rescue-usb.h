@@ -42,7 +42,6 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
     int boot = index == BOOT_INDEX;
     if (boot && (!same(APPROVAL->after, stock_block, 32) ||
                  !same(APPROVAL->before, APPROVAL->boot, 32))) return RESCUE_BOOT;
-    if (boot && (M->held != PLAY || M->bouncing)) return BUTTON;
 
     /* Bind every erase to the preflighted physical block zero. The host
      * validates a torn SPL against the two known page streams and hashes
@@ -65,11 +64,7 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
         if (M->pb || SNAPSHOT[0] != 0x56190527u || !matches(SNAPSHOT, APPROVAL->kernel_prefix))
             return RESCUE_MAIN;
     }
-    if (boot) {
-        sample();
-        if (M->held != PLAY || M->bouncing) return BUTTON;
-        return write_verified(chip, 0, protection);
-    }
+    if (boot) return write_verified(chip, 0, protection);
     err = read_blocks(chip, block, 1, READBACK);
     if (err) return err;
     if (!matches(READBACK, APPROVAL->before)) return RECOVERY_CHANGED;

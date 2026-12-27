@@ -19,7 +19,6 @@ class Device {
     flag = 1;
     writes = [];
     reads = [];
-    holds = [];
     blocks = new Map();
     batch = new Uint8Array(8 * BLOCK);
     async bootstrap(ddr) { assert.equal(ddr, this.kit.ddr); }
@@ -32,12 +31,6 @@ class Device {
         }
     }
     async sendBlock(data) { this.incoming = data; }
-    async waitForPlay(flag, chip) {
-        assert.equal(chip, this.chip);
-        assert.equal(flag, this.flag);
-        assert.equal(this.probe, this.kit.reader);
-        this.holds.push(this.writes.length);
-    }
     async step(command, index, chip) {
         assert.equal(chip, this.reads.length ? 0xc892 : 0);
         if (command === READ_RESCUE) {
@@ -49,7 +42,7 @@ class Device {
             for (let i = 0; i < 8; ++i) this.batch.set(this.blocks.get(index+i) ?? erased, i * BLOCK);
         } else {
             assert.equal(command, WRITE_RESCUE);
-            assert.ok(this.holds.length > 0);
+            assert.ok(this.reads.includes(this.kit.mainos ? 1360 : 256));
             assert.ok(index <= BOOT || (index >= MAIN && index < 1368));
             assert.equal(this.probe, index >= MAIN ? this.kit.main_writer : this.kit.writer);
             const v = new DataView(this.approval.buffer);
@@ -95,21 +88,18 @@ for (const mainos of [false, true]) test(`explicit scope, approvals, independent
     device.flag = 2;
     device.blocks.set(263, image(9));
     device.blocks.set(1367, image(10));
-    await assert.rejects(rescue.restore('RESTORE DISC'), /not authorized/);
-    const report = await rescue.inspect();
-    assert.match(report.summary, /pending/);
-    assert.equal(device.reads.includes(1360), mainos);
-    assert.deepEqual(device.writes, []);
-    await assert.rejects(rescue.restore(mainos ? 'RESTORE DISC' : 'RESTORE DISC AND MAINOS'), /not authorized/);
-    assert.deepEqual(device.holds, []);
-    await rescue.restore(mainos ? 'RESTORE DISC AND MAINOS' : 'RESTORE DISC');
+    const changed = await rescue.restore(summary => {
+        assert.match(summary, /pending/);
+        assert.equal(device.reads.includes(1360), mainos);
+        assert.deepEqual(device.writes, []);
+    });
+    assert.equal(changed, true);
     assert.deepEqual(device.writes, mainos ? [263, 64, 0, 1367, 344, 280, BOOT] : [263, 64, 0, BOOT]);
-    assert.deepEqual(device.holds, mainos ? [0, 3, 6] : [0, 3]);
     assert.deepEqual(device.blocks.get(BOOT), kit.boot.slice(0, BLOCK));
     assert.deepEqual(device.blocks.get(1367), mainos ? erased : image(10));
     assert.equal(device.reads.filter(i => i === 1360).length, mainos ? 2 : 0);
     assert.equal(device.reads.filter(i => i === 256).length, 2);
-    await assert.rejects(rescue.restore(report.phrase), /not authorized/);
+    await assert.rejects(rescue.restore(), /already used/);
 });
 
 test('already stock needs no authorization or erase', async () => {
@@ -117,8 +107,8 @@ test('already stock needs no authorization or erase', async () => {
     device.blocks.set(BOOT, kit.boot.slice(0, BLOCK));
     device.blocks.set(0, kit.kernel);
     device.blocks.set(64, kit.rootfs);
-    assert.equal((await rescue.inspect()).phrase, null);
-    await assert.rejects(rescue.restore('RESTORE DISC'), /not authorized/);
+    assert.equal(await rescue.restore(() => {}), false);
+    assert.equal(rescue.mayHaveWritten, false);
     assert.deepEqual(device.writes, []);
 });
 
@@ -138,18 +128,17 @@ for (const [why, fault, message] of [
 ]) test(`${why} fails before any write`, async () => {
     const {device, rescue} = setup(true);
     fault(device);
-    await assert.rejects(rescue.inspect(), message);
-    await assert.rejects(rescue.restore('RESTORE DISC AND MAINOS'), /not authorized/);
+    await assert.rejects(rescue.restore(() => {}), message);
+    await assert.rejects(rescue.restore(), /already used/);
     assert.deepEqual(device.writes, []);
-    assert.deepEqual(device.holds, []);
+    assert.equal(rescue.mayHaveWritten, false);
 });
 
 test('only a complete kernel anchors a known interruption, including Recovery if MainOS was lost', async () => {
     const {device, rescue, kit} = setup(true);
     device.blocks.get(BOOT).fill(255, 0x2000);
     device.blocks.set(0, kit.kernel);
-    const report = await rescue.inspect();
-    await rescue.restore(report.phrase);
+    await rescue.restore(summary => assert.match(summary, /interrupted/));
     assert.deepEqual(device.writes, [64, 344, 280, BOOT]);
     const broken = kit.boot.slice(0, BLOCK);
     broken[300] ^= 1;
@@ -159,18 +148,18 @@ test('only a complete kernel anchors a known interruption, including Recovery if
 
 test('independent MainOS mismatch stops before SPL even if individual writes passed', async () => {
     const {device, rescue} = setup(true);
-    const report = await rescue.inspect();
-    device.onRead = i => { if (i === 1360) device.blocks.set(1367, image(1)); };
-    await assert.rejects(rescue.restore(report.phrase), /independent readback/);
+    await assert.rejects(rescue.restore(() => {
+        device.onRead = i => { if (i === 1360) device.blocks.set(1367, image(1)); };
+    }), /independent readback/);
     assert.deepEqual(device.writes, [64, 0, 344, MAIN]);
 });
 
 test('no automatic or manual replay on lost erase acknowledgement', async () => {
     const {device, rescue} = setup();
-    const report = await rescue.inspect();
     device.disconnect = true;
-    await assert.rejects(rescue.restore(report.phrase), /device lost/);
-    await assert.rejects(rescue.restore(report.phrase), /not authorized/);
+    await assert.rejects(rescue.restore(() => {}), /device lost/);
+    assert.equal(rescue.mayHaveWritten, true);
+    await assert.rejects(rescue.restore(), /already used/);
     assert.deepEqual(device.writes, [64]);
 });
 

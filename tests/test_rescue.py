@@ -88,6 +88,7 @@ class RescueTests(unittest.TestCase):
         self.b = RescueBoard()
         self.rom = run.Rom(self.b)
         boot = KERNEL.ljust(0x3e50, b'\xff') + struct.pack('<HBBH6x', r.PAGE, 0xc8, 0, 0x92)
+        boot += struct.pack('<HBBH6x', r.PAGE, 0xc2, 0, 0x22)
         self.kit = r.Kit(b'', run.built_image('rescue-read'), run.built_image('rescue-write'),
                          boot.ljust(r.BOOT_BLOCKS * r.BLOCK, b'\xff'), KERNEL, ROOTFS,
                          MAIN, ROOTFS, run.built_image('rescue-main'))
@@ -227,13 +228,16 @@ class RescueTests(unittest.TestCase):
         self.b.id = 0xe5b2
         session = r.Rescue(self.rom, self.kit)
         with self.assertRaisesRegex(RuntimeError, 'factory SPL has no NAND entry for e5b2'):
-            session.restore(True)
+            session.restore(mainos=True)
         self.assertFalse(self.b.changes)
         self.assertNotIn(0x1f, self.b.commands)
+        # Host rejected before creating any approvals. Bypass it with the
+        # fixture's valid torn-boot evidence and check both SRAM writers.
+        self.session.chip = self.b.id
         for writer, index in ((self.kit.writer, 0), (self.kit.main_writer, r.MAIN + 64)):
             self.rom.load(run.ENTRY, writer)
             with self.assertRaisesRegex(RuntimeError, 'unsupported.*erase_attempted=0'):
-                session.write(index, EMPTY)
+                self.session.write(index, EMPTY)
         self.assertFalse(self.b.changes)
 
     def test_no_unlock_on_device_identity_or_block_faults(self):
@@ -294,9 +298,8 @@ class RescueTests(unittest.TestCase):
             self.session.identify()
         self.assertFalse(self.b.changes)
 
-    def test_typed_gate_and_independent_pair_failure_stop_before_boot(self):
-        # Supply the 35 MiB preflight and final snapshots directly from the
-        # model. GPIO, transfers, approvals and physical writes run on MIPS.
+    def test_independent_pair_failure_stops_before_boot(self):
+        # Supply snapshots directly. Approvals and physical writes run on MIPS.
         def snapshots(start, count, *, identity=False):
             if start == r.BOOT:
                 yield from itertools.repeat(ERASED, count)
@@ -311,58 +314,46 @@ class RescueTests(unittest.TestCase):
                     yield first + ERASED[r.PAGE:] if first != PAGE else ERASED
 
         self.enterContext(patch.object(self.session, 'read', snapshots))
-        self.session.restore(False)
-        with patch('builtins.input', return_value='NO'):
-            with self.assertRaisesRegex(RuntimeError, 'Cancelled'):
-                self.session.restore(True)
-        self.assertFalse(self.b.changes)
-        self.b.keys = itertools.chain([run.PLAY] * 40, [0] * 40, itertools.repeat(run.PLAY))
-        with patch('builtins.input', return_value='RESTORE DISC'):
-            with self.assertRaisesRegex(RuntimeError, 'Independent full Recovery'):
-                self.session.restore(True)
+        with self.assertRaisesRegex(RuntimeError, 'Independent full Recovery'):
+            self.session.restore()
         self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT), (0xd8, MTD3), (0x10, MTD3)])
         self.assertIn('do not retry', self.errors.getvalue().lower())
 
-    def test_mainos_is_opt_in_and_verified_before_boot(self):
-        self.b.pages.clear()
-        self.session.kit = replace(self.kit, kernel=MAIN)
-        self.b.pages[MTD3] = MAIN[:r.PAGE]
+    @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'set SPL_STOCK to exercise a complete restore')
+    def test_single_session_restore_both_scopes_with_buttons_released(self):
+        stock = run.factory.read_stock(Path(os.environ['SPL_STOCK']))
+        self.session.kit = replace(self.kit, boot=stock, kernel=MAIN)
+        self.b.pages = {MTD3: MAIN[:r.PAGE]}
         reads = []
+        physical = self.session.read
 
         def snapshots(start, count, *, identity=False):
-            reads.append((start, count))
+            # Keep real SPL reads/writes. Model the large OS snapshots from
+            # the same SFC pages that the linked MIPS writers modified.
             if start == r.BOOT:
-                yield self.session.kit.target(r.BOOT)
-                yield from itertools.repeat(ERASED, count - 1)
+                yield from physical(start, count)
                 return
+            reads.append((start, count))
             base = MTD1 if start == r.MAIN else MTD3
             for i in range(count):
                 first = self.b.pages.get(base + i * 64, PAGE)
                 yield first + ERASED[r.PAGE:] if first != PAGE else ERASED
 
         self.enterContext(patch.object(self.session, 'read', snapshots))
-        self.session.restore(False)
+        self.session.restore()
         self.assertNotIn((r.MAIN, r.MAIN_BLOCKS), reads)
-        self.session.restore(False, True)
-        self.assertIn((r.MAIN, r.MAIN_BLOCKS), reads)
-        with patch('builtins.input', return_value='RESTORE DISC'), self.assertRaisesRegex(RuntimeError, 'Cancelled'):
-            self.session.restore(True, True)
+        self.assertEqual([p for cmd, p in self.b.changes if cmd == 0xd8], [ROOT, 0])
+        self.assertEqual(self.session.read_boot(), stock[:r.BLOCK])
+        self.b.pages = {MTD3: MAIN[:r.PAGE]}
+        self.b.changes.clear()
+        reads.clear()
+        self.session.restore(mainos=True)
+        self.assertEqual(reads.count((r.MAIN, r.MAIN_BLOCKS)), 2)
+        self.assertEqual([p for cmd, p in self.b.changes if cmd == 0xd8], [ROOT, MTD1+4096, MTD1, 0])
+        self.assertEqual(self.session.read_boot(), stock[:r.BLOCK])
+        self.b.changes.clear()
+        self.session.restore(mainos=True)
         self.assertFalse(self.b.changes)
-        # Bind the physical writer to the real, erased boot block and a
-        # complete stock Recovery anchor. Stop at the final SPL gate.
-        def torn(start, count, **kw):
-            if start == r.BOOT:
-                return itertools.repeat(ERASED, count)
-            return snapshots(start, count, **kw)
-        self.enterContext(patch.object(self.session, 'read', torn))
-        self.b.keys = itertools.chain([0]*40, [run.PLAY]*40, [0]*40, itertools.repeat(run.PLAY))
-        with patch.object(run.time, 'monotonic', side_effect=itertools.count()), \
-             patch('builtins.input', return_value='RESTORE DISC AND MAINOS'), \
-             self.assertRaisesRegex(RuntimeError, 'Button test timed out'):
-            self.session.restore(True, True)
-        self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT), (0xd8, MTD1+4096),
-                                          (0x10, MTD1+4096), (0xd8, MTD1), (0x10, MTD1)])
-        self.assertEqual(reads[-1], (r.MAIN, r.MAIN_BLOCKS))
 
     @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'set SPL_STOCK to test all factory NAND IDs')
     def test_actual_factory_table_and_all_probe_ids(self):
@@ -379,7 +370,7 @@ class RescueTests(unittest.TestCase):
             run.require_boot_support(stock, 0xe5b2)
 
     @unittest.skipUnless(os.environ.get('SPL_CAPTURE'), 'set SPL_CAPTURE for physical stock block zero')
-    def test_stock_restore_requires_hold_tail_and_independent_read(self):
+    def test_stock_restore_requires_clean_tail_and_independent_read(self):
         capture = Path(os.environ['SPL_CAPTURE'])
         source, = capture.glob('boot_*.bin')
         stock = run.factory.read_stock(source)
@@ -387,9 +378,6 @@ class RescueTests(unittest.TestCase):
         for page in (0, 1, 5, 6, 9):
             end = page * r.PAGE
             self.assertEqual(r.classify(stock[:end] + ERASED[end:], stock), 'interrupted')
-        with self.assertRaisesRegex(RuntimeError, 'button not held'):
-            self.session.write(r.BOOT, EMPTY)
-        self.b.keys = itertools.repeat(run.PLAY)
         with patch.object(self.b, 'id', 0xe5b2), patch.object(self.session, 'chip', 0xe5b2):
             with self.assertRaisesRegex(RuntimeError, 'erase_attempted=0'):
                 self.session.write(r.BOOT, EMPTY)
@@ -397,11 +385,7 @@ class RescueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'boot changed.*erase_attempted=0'):
             self.session.write(r.BOOT, EMPTY)
         del self.b.pages[MTD1-1]
-        self.b.keys = itertools.chain([run.PLAY] * 8, itertools.repeat(0))
-        with self.assertRaisesRegex(RuntimeError, 'button not held.*erase_attempted=0'):
-            self.session.write(r.BOOT, EMPTY)
         self.assertFalse(self.b.changes)
-        self.b.keys = itertools.repeat(run.PLAY)
         self.session.write(r.BOOT, EMPTY)
         self.assertEqual(self.b.changes, [(0xd8, 0)] + [(0x10, i) for i in (*range(9), 11)])
         self.rom.load(run.ENTRY, self.kit.reader)

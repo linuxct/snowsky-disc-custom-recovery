@@ -213,30 +213,15 @@ test('timed out CPU transfer closes the claim', async t => {
     assert.equal(device.opened, false);
 });
 
-test('requires a stable release then PLAY alone; bounce and PE31 changes reset the streak', async t => {
+test('verified SPL write completes without a button sample or second authorization', async t => {
     const {device, tick} = fixture(t);
     const rom = await WebRom.open();
-    const samples = [0, 0, 0, PLAY, PLAY, PLAY, PLAY, 0, 0, 0, 0, PLAY, PLAY, PLAY, PLAY, PLAY, PLAY, PLAY, PLAY];
-    device.probe = view => {
-        const n = device.starts;
-        respond(view, samples[n - 1], n === 12 ? 0x2000 : 0, n >= 16 ? 0x80000000 : 0);
-    };
-    const pending = rom.waitForPlay(3, CHIP);
-    for (let i = 0; i < samples.length; ++i) {
-        await tick(10);
-        assert.equal(device.starts, i + 1);
-        await tick(70);
-    }
-    await pending;
+    device.probe = view => respond(view);
+    const pending = rom.step(WRITE_RESCUE, 264, CHIP);
+    await tick(2000);
+    const result = await pending;
+    assert.equal(result.held, 0);
+    assert.equal(result.erased, 1);
+    assert.equal(device.starts, 1);
     await rom.close();
-});
-
-test('button timeout invalidates the session without a write', async t => {
-    const {device, tick} = fixture(t);
-    const rom = await WebRom.open();
-    device.probe = view => respond(view, PLAY);
-    const rejected = assert.rejects(rom.waitForPlay(1, CHIP), /Button test timed out/);
-    await tick(60000);
-    await rejected;
-    assert.equal(device.opened, false);
 });

@@ -15,9 +15,11 @@ export async function hexHash(bytes) {
     return Array.from(await hash(bytes), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function download(relative, expected, limit) {
+async function download(relative, expected, limit, session) {
+    const timeout = AbortSignal.timeout(120000);
     const reply = await fetch(new URL(relative, import.meta.url), {
-        mode: 'same-origin', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(120000),
+        mode: 'same-origin', redirect: 'error', credentials: 'omit',
+        signal: session ? AbortSignal.any([session, timeout]) : timeout,
     });
     if (!reply.ok) throw new Error(`Firmware download failed (HTTP ${reply.status}). Reload this page.`);
     const reader = reply.body.getReader();
@@ -34,7 +36,7 @@ async function download(relative, expected, limit) {
         used += value.length;
     }
     const bytes = buffer.subarray(0, used);
-    if (await hexHash(bytes) !== expected) throw new Error('Download SHA-256 mismatch. No USB access.');
+    if (await hexHash(bytes) !== expected) throw new Error('Download SHA-256 mismatch.');
     return bytes;
 }
 
@@ -68,7 +70,7 @@ export function downloadSize(version, mainos) {
     return entries(version, mainos).reduce((sum, [, part]) => sum + part.size, 0);
 }
 
-export async function prepare(version, mainos, progress) {
+export async function prepare(version, mainos, progress, signal) {
     const kit = {chips: version.chips, patched: version.patched, tag: version.tag, mainos};
     const total = downloadSize(version, mainos);
     let done = 0;
@@ -76,7 +78,7 @@ export async function prepare(version, mainos, progress) {
         const image = chunks.length > 1 ? new Uint8Array(size) : null;
         for (const [i, key] of chunks.entries()) {
             const length = Math.min(CHUNK, size - i * CHUNK);
-            const part = await download(`../data/${key}.bin`, key, length);
+            const part = await download(`../data/${key}.bin`, key, length, signal);
             if (part.length !== length) throw new Error(`Truncated ${name}`);
             if (image) image.set(part, i * CHUNK);
             else kit[name] = part;

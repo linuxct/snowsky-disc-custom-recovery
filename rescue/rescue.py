@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""DISC stock rescue. Default: inspect in mask ROM without writing NAND."""
+"""DISC Mask ROM rescue. Select a restore scope, or pass --restore to start immediately."""
 import argparse
 import ast
 from dataclasses import dataclass
@@ -235,6 +235,7 @@ class Rescue:
         first = self.read_boot()
         if self.chip == 0xe5b2:
             print('E5B2 is excluded. If willing, share your original backup/SPL/ file in a GitHub issue.')
+        self.run.require_boot_support(self.kit.boot, self.chip)
         self.boot_hash = sha256(first).digest()
         self.identity_slot = 0
         self.kernel_prefix = bytes(32)
@@ -267,18 +268,16 @@ class Rescue:
         if self.rom.read(READBACK, BLOCK) != target:
             raise RuntimeError(f'USB verification failed at rescue index {index}')
 
-    def restore(self, authorized, mainos=False):
+    def restore(self, mainos=False):
         self.rom.load(self.run.ENTRY, self.kit.reader)
         boot_needed = self.identify() != 'factory'
-        if authorized:
-            self.run.require_boot_support(self.kit.boot, self.chip)
         pairs = [('Recovery', 0, BOOT, self.kit.writer)]
         if mainos:
             pairs.append(('MainOS', MAIN, MAIN_BLOCKS, self.kit.main_writer))
         plan = []
         print(f'Changed blocks: SPL {int(boot_needed)}.')
         for name, start, count, writer in pairs:
-            print(f'Inspecting {name} kernel and filesystem ({count} blocks)...', flush=True)
+            print(f'Checking {name} kernel and filesystem ({count} blocks)...', flush=True)
             changed = self.differences(start, count)
             slot = self.run.MAIN if start == MAIN else self.run.RECOVERY
             if slot == self.identity_slot and start in changed:
@@ -289,21 +288,10 @@ class Rescue:
         if not boot_needed and not any(changed for *_, changed in plan):
             print('All selected stock images already match. No NAND writes.')
             return
-        if not authorized:
-            print('Read-only inspection finished. No NAND writes.')
-            return
-        print('This erases the changed blocks. Maintain stable USB power.\\n'
-              'Interruption can leave the DISC unbootable. The boot selector will NOT be cleared.')
-        if mainos:
-            print('This also replaces the installed MainOS kernel and filesystem. No automatic backup.')
-        phrase = 'RESTORE DISC AND MAINOS' if mainos else 'RESTORE DISC'
-        if input(f'Type {phrase} to arm: ') != phrase:
-            raise RuntimeError('Cancelled; no writes requested')
         try:
             for name, start, count, writer, changed in plan:
                 if changed:
-                    self.run.watch(self.rom, self.flag, f'restore stock {name}', self.chip)
-                    print(f'Release PLAY. Restoring {name}; keep USB connected.', flush=True)
+                    print(f'Restoring {name}; keep USB connected.', flush=True)
                     self.rom.load(self.run.ENTRY, writer)
                     # Filesystem first, superblock last. Kernel header last of all.
                     for number, index in enumerate(reversed(changed), 1):
@@ -316,8 +304,7 @@ class Rescue:
             if sha256(self.read_boot()).digest() != self.boot_hash:
                 raise RuntimeError('Boot changed during rescue')
             if boot_needed:
-                self.run.watch(self.rom, self.flag, 'restore stock boot block zero', self.chip)
-                print('Keep PLAY held and USB connected until verification finishes.', flush=True)
+                print('Restoring the factory SPL. Keep USB connected.', flush=True)
                 self.rom.load(self.run.ENTRY, self.kit.writer)
                 self.write(BOOT, self.boot_hash)
                 self.rom.load(self.run.ENTRY, self.kit.reader)
@@ -327,12 +314,12 @@ class Rescue:
             print('STOP: restore incomplete or uncertain. Keep USB connected. Do not retry blindly '
                   'or boot normally until the flash state is known.', file=sys.stderr)
             raise
-        print('Verified stock SPL and all selected kernels and filesystems. Release PLAY and power off.')
+        print('Verified the factory SPL and all selected images. Power off and restart.')
         if self.flag == self.run.RECOVERY:
             print('Recovery is still pending. The stock updater may run.')
 
 
-def connect(kit, restore, mainos=False):
+def connect(kit, mainos):
     import usb.core
     import usb.util
     import run
@@ -355,7 +342,7 @@ def connect(kit, restore, mainos=False):
         rom.load(run.BASE, kit.ddr)
         rom.control(4, run.ENTRY)
         time.sleep(2)
-        Rescue(rom, kit).restore(restore, mainos)
+        Rescue(rom, kit).restore(mainos)
     finally:
         usb.util.dispose_resources(dev)
 
@@ -364,13 +351,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify', action='store_true', help='verify the extracted kit offline, without USB')
-    mode.add_argument('--restore', action='store_true', help='restore stock after typed confirmation and PLAY')
-    parser.add_argument('--mainos', action='store_true', help='also inspect or restore the MainOS kernel and filesystem')
+    mode.add_argument('--restore', action='store_true', help='start restoring the factory SPL and Recovery now')
+    parser.add_argument('--mainos', action='store_true', help='with --restore, also replace MainOS')
     args = parser.parse_args()
+    if args.mainos and not args.restore:
+        parser.error('Use --restore --mainos to replace MainOS as well.')
+    if not args.verify:
+        print('Power off. Hold VOL-, connect one Disc by USB, then release VOL-.\n'
+              'Keep USB connected. The boot selector and userdata are preserved.')
+        if not args.restore:
+            print('1  Restore factory SPL and Recovery (keep MainOS)\n'
+                  '2  Restore factory SPL, Recovery and MainOS (replaces your OS, no backup)')
+            choice = input('Start restore [1/2, Enter to cancel]: ').strip()
+            if choice not in ('1', '2'):
+                print('Cancelled. No device accessed.')
+                return
+            args.mainos = choice == '2'
+        if args.mainos:
+            print('Replacing MainOS with stock firmware. No automatic backup.')
     kit = verify(ROOT)
     print('Verified package checksums and stock inputs.', flush=True)
     if not args.verify:
-        connect(kit, args.restore, args.mainos)
+        connect(kit, args.mainos)
 
 
 if __name__ == '__main__':

@@ -58,8 +58,12 @@ export class Rescue {
     #slot = 0;
     #prefix;
     #pairs;
-    #phase = 'new';
-    #phrase;
+    #started = false;
+    #mayHaveWritten = false;
+
+    get mayHaveWritten() {
+        return this.#mayHaveWritten;
+    }
 
     constructor(rom, kit, progress) {
         this.#rom = rom;
@@ -69,7 +73,6 @@ export class Rescue {
             kernel: kit.kernel, root: kit.rootfs, writer: kit.writer}];
         if (kit.mainos) this.#pairs.push({name: 'MainOS', start: MAIN, count: 1088, slot: 1,
             kernel: kit.main_kernel, root: kit.main_rootfs, writer: kit.main_writer});
-        this.#phrase = kit.mainos ? 'RESTORE DISC AND MAINOS' : 'RESTORE DISC';
     }
 
     async #step(command, index) {
@@ -123,7 +126,7 @@ export class Rescue {
 
     async #compare(pair, verify) {
         const changes = new Map();
-        const text = `${verify ? 'Verifying' : 'Inspecting'} ${pair.name}`;
+        const text = `${verify ? 'Verifying' : 'Checking'} ${pair.name}`;
         this.#progress(text, 0, pair.count);
         for await (const [i, block] of this.#blocks(pair.start, pair.count)) {
             if (!equal(block, target(pair, i))) {
@@ -136,9 +139,7 @@ export class Rescue {
         return changes;
     }
 
-    async inspect() {
-        if (this.#phase !== 'new') throw new Error('Start a new inspection');
-        this.#phase = 'inspecting';
+    async #preflight() {
         const kit = this.#kit;
         this.#progress('Identifying the Disc. No NAND writes.');
         await this.#rom.bootstrap(kit.ddr);
@@ -160,8 +161,7 @@ export class Rescue {
         }
         summary.push(this.#bootNeeded ? 'The factory SPL will be written last.' : 'The factory SPL already matches.');
         if (this.#flag === 2) summary.push('Warning: Recovery is pending. The stock updater may run on restart.');
-        this.#phase = changed ? 'ready' : 'done';
-        return {summary: summary.join('\n'), phrase: changed ? this.#phrase : null};
+        return {summary: summary.join('\n'), changed};
     }
 
     async #write(index, data, before) {
@@ -178,26 +178,23 @@ export class Rescue {
         view.setUint32(140, this.#slot, true);
         await this.#rom.sendBlock(data);
         await this.#rom.load(BASE + 64, bytes);
+        this.#mayHaveWritten = true;
         await this.#step(WRITE_RESCUE, index);
         if (!equal(await this.#rom.read(READBACK, BLOCK), data))
             throw new Error(`USB verification failed at rescue index ${index}`);
     }
 
-    async #arm(name, writer) {
-        this.#progress(`Release all buttons, then hold PLAY alone to restore ${name}.`);
-        await this.#rom.waitForPlay(this.#flag, this.#chip);
-        await this.#rom.load(ENTRY, writer);
-    }
-
-    async restore(phrase) {
-        if (this.#phase !== 'ready' || phrase !== this.#phrase) throw new Error('Restore not authorized');
-        // Consume authorization once, including on an exception or disconnect.
-        this.#phase = 'armed';
+    async restore(report) {
+        if (this.#started) throw new Error('Rescue session already used');
+        this.#started = true;
+        const {summary, changed} = await this.#preflight();
+        report(summary);
+        if (!changed) return false;
         for (const pair of this.#pairs) {
             const changes = pair.changes;
             if (changes.size) {
-                await this.#arm(pair.name, pair.writer);
-                const message = `Restoring ${pair.name}. Release PLAY. Keep USB connected.`;
+                await this.#rom.load(ENTRY, pair.writer);
+                const message = `Restoring ${pair.name}. Keep USB connected.`;
                 this.#progress(message, 0, changes.size);
                 let done = 0;
                 // Descending: filesystem superblock last, kernel header last of all.
@@ -212,13 +209,13 @@ export class Rescue {
         this.#progress('Checking the SPL again. Keep USB connected.');
         if (!equal(await hash(await this.#boot()), this.#bootHash)) throw new Error('SPL changed during rescue');
         if (this.#bootNeeded) {
-            await this.#arm('the factory SPL', this.#kit.writer);
-            this.#progress('Writing the SPL. Keep PLAY held and USB connected.');
+            this.#progress('Writing the factory SPL. Keep USB connected.');
+            await this.#rom.load(ENTRY, this.#kit.writer);
             const stock = this.#kit.boot.subarray(0, BLOCK);
             await this.#write(BOOT, stock, this.#bootHash);
             await this.#rom.load(ENTRY, this.#kit.reader);
             if (!equal(await this.#boot(), stock)) throw new Error('Independent SPL readback failed');
         }
-        this.#phase = 'done';
+        return true;
     }
 }
