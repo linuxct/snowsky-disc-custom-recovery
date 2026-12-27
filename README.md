@@ -33,7 +33,7 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 2. Choose a FiiO firmware. Rescue restores the factory **SPL and Recovery** (kernel and filesystem). Select **Also restore MainOS** only to replace your installed OS too. No automatic backup.
 3. Click **Restore** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
 
-> Experimental. USB rescue refuses `e5b2`, unknown NAND, bad blocks and unrecognized layouts. A torn SPL needs a matching stock kernel to identify the player. This is not a blank-chip programmer. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
+> Experimental. Rescue skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops if the map changes, space runs out or required data is unreadable. The SPL cannot be relocated. Unknown layouts, unknown NAND and `e5b2` are unsupported. An interrupted SPL needs a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
 
 If you have an unsupported DISC and are comfortable sharing it, please attach **only your original SPL backup** from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Never upload userdata. The flasher doesn't upload your backup.
 

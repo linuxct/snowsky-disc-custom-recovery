@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
-import {WebRom, BASE, ENTRY, READBACK, READ_RESCUE, WRITE_RESCUE} from '../rescue/web/usb.mjs';
+import {WebRom, BASE, ENTRY, READBACK, READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from '../rescue/web/usb.mjs';
 
 const CHIP = 0xc8d2, PLAY = 0x8000, BLOCK = 131072;
 const ok = bytesWritten => ({status: 'ok', bytesWritten});
@@ -151,6 +151,8 @@ test('only the first aligned boot read may use wildcard ID', async t => {
     const {device, tick} = fixture(t);
     for (const args of [[READ_RESCUE, 0, 0], [WRITE_RESCUE, 264, 0], [0, 1, 0],
         [READ_RESCUE, 273, CHIP], [WRITE_RESCUE, 265, CHIP], [WRITE_RESCUE, 1368, CHIP],
+        [SCAN_RESCUE, 264, CHIP], [SCAN_RESCUE, 0, 0], [SCAN_RESCUE, 288, CHIP],
+        [READ_RESCUE, (2 << 16) | 264, CHIP], [READ_RESCUE, 255 << 16, CHIP],
         [WRITE_RESCUE, 2, 0xffff], [READ_RESCUE, 8, 65536], [1, 0, CHIP]]) {
         const rom = await WebRom.open();
         await assert.rejects(rom.step(...args), /NAND ID|request/);
@@ -187,6 +189,23 @@ for (const [label, offset, value, reason] of [
     await tick(250);
     await rejected;
     assert.equal(device.starts, 1);
+    assert.equal(device.opened, false);
+});
+
+test('a sparse read cannot report a correction outside its packed payload', async t => {
+    const {device, tick} = fixture(t);
+    const rom = await WebRom.open();
+    device.probe = view => respond(view);
+    const scan = rom.step(SCAN_RESCUE, 280, CHIP);
+    await tick(600);
+    assert.equal((await scan).erased, 0);
+    device.probe = view => {
+        respond(view, 0, 0, 1);
+        view.setUint32(20, 2, true);
+    };
+    const failed = assert.rejects(rom.step(READ_RESCUE, (0xfe << 16) | 280, CHIP), /ECC/);
+    await tick(120);
+    await failed;
     assert.equal(device.opened, false);
 });
 

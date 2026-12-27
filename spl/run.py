@@ -36,9 +36,10 @@ REQUEST, DONE = 0x31514552, 0x314e4f44
 SAMPLE, INSPECT, SET = 0, 1, 0x32544553
 READ_ROOT, WRITE_ROOT = 0x52454352, 0x52454357
 READ_RESCUE, WRITE_RESCUE = 0x52534352, 0x52534357
+SCAN_RESCUE = 0x5253434d
 RESCUE_BOOT = 264
 STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, WRITE_ROOT: 0.1,
-              READ_RESCUE: 0.12, WRITE_RESCUE: 0.25}
+              READ_RESCUE: 0.12, SCAN_RESCUE: 0.6, WRITE_RESCUE: 0.25}
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
@@ -186,7 +187,9 @@ class Rom:
         r = Result(*reply[5:])
         if r.error:
             why = ERRORS[r.error] if r.error < len(ERRORS) else f'error {r.error}'
-            if command in (READ_ROOT, WRITE_ROOT, READ_RESCUE, WRITE_RESCUE) and r.error == 28:
+            if r.error == 28:
+                if command in (READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE):
+                    why = 'Uncorrectable NAND ECC'
                 why += f' at page {r.bouncing >> 8} C0={r.bouncing & 255:#04x}'
             raise RuntimeError(f'SPL: {why}; NAND={r.chip:04x} erase_attempted={r.erased}')
         if command != SAMPLE:  # GPIO-only samples never access NAND.

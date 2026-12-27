@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import {BASE, ENTRY, READBACK, READ_RESCUE, WRITE_RESCUE} from './usb.mjs';
+import {BASE, ENTRY, READBACK, READ_RESCUE, SCAN_RESCUE, WRITE_RESCUE} from './usb.mjs';
 import {hash, hexHash} from './kit.mjs';
 
 // Probe indices, not raw NAND addresses. Boot blocks 1..15 are read-only.
-const BLOCK = 128 << 10, BATCH = 8, BOOT = 264, MAIN = 280, KERNEL = 64;
+const BLOCK = 128 << 10, BATCH = 8, BOOT = 264, MAIN = 280, KERNEL = 64, MAIN_BLOCKS = 1088;
+const BOOT_POSITIONS = Array.from({length: MAIN - BOOT}, (_, i) => BOOT + i);
 const BLANK = new Uint8Array(BLOCK).fill(255);
 const FLAGS = ['', 'MainOS', 'Recovery', 'Backup'];
 
@@ -34,6 +35,16 @@ export async function classify(first, kit) {
     throw new Error('Unknown SPL or partition table. Do not substitute another device’s image.');
 }
 
+// FiiO restarts its good-block stream at each partition boundary.
+function goodBlocks(start, markers, offset, size) {
+    const end = offset === 0 ? KERNEL : markers.length * BATCH;
+    const positions = [];
+    for (let i = offset; i < end && positions.length * BLOCK < size; ++i) {
+        if (!(markers[i >>> 3] & (1 << (i & 7)))) positions.push(start + i);
+    }
+    return positions;
+}
+
 function target(pair, index) {
     const n = index - pair.start;
     if (n < 0 || n >= pair.count) throw new Error('Outside the selected partition');
@@ -58,6 +69,7 @@ export class Rescue {
     #slot = 0;
     #prefix;
     #pairs;
+    #maps = new Map();
     #started = false;
     #mayHaveWritten = false;
 
@@ -71,7 +83,7 @@ export class Rescue {
         this.#progress = progress;
         this.#pairs = [{name: 'Recovery', start: 0, count: BOOT, slot: 2,
             kernel: kit.kernel, root: kit.rootfs, writer: kit.writer}];
-        if (kit.mainos) this.#pairs.push({name: 'MainOS', start: MAIN, count: 1088, slot: 1,
+        if (kit.mainos) this.#pairs.push({name: 'MainOS', start: MAIN, count: MAIN_BLOCKS, slot: 1,
             kernel: kit.main_kernel, root: kit.main_rootfs, writer: kit.main_writer});
     }
 
@@ -89,33 +101,52 @@ export class Rescue {
         return result;
     }
 
-    async *#blocks(start, count, identity = false) {
-        for (let base = start; base < start + count; base += BATCH) {
-            const status = await this.#step(READ_RESCUE, base);
-            if (identity && status.pb) throw new Error('ECC correction in device identity data');
-            const bytes = await this.#rom.read(READBACK, BLOCK * BATCH);
+    async #scan(start) {
+        await this.#step(SCAN_RESCUE, start);
+        const count = start === MAIN ? MAIN_BLOCKS : BOOT;
+        const bytes = await this.#rom.read(READBACK, Math.ceil(count / 32) * 4);
+        const markers = bytes.subarray(0, count / BATCH);
+        const previous = this.#maps.get(start);
+        if (!previous) this.#maps.set(start, markers);
+        else if (!equal(previous, markers)) throw new Error('NAND block map changed');
+        return markers;
+    }
+
+    async *#blocks(positions) {
+        for (let first = 0; first < positions.length;) {
+            const base = positions[first] & ~(BATCH - 1);
+            let end = first, omit = 0xff;
+            while (end < positions.length && positions[end] < base + BATCH)
+                omit &= ~(1 << (positions[end++] - base));
+            const request = base | (omit << 16);
+            const status = await this.#step(READ_RESCUE, request);
+            if (base >= BOOT && base < MAIN && status.pb) throw new Error('ECC correction in device identity data');
+            const bytes = await this.#rom.read(READBACK, BLOCK * (end - first));
             if (status.pb) {
-                await this.#step(READ_RESCUE, base);
-                if (!equal(bytes, await this.#rom.read(READBACK, BLOCK * BATCH)))
+                await this.#step(READ_RESCUE, request);
+                if (!equal(bytes, await this.#rom.read(READBACK, bytes.length)))
                     throw new Error(`Unstable corrected NAND data at index ${base}`);
             }
-            for (let i = 0; i < BATCH && base + i < start + count; ++i)
-                yield [base + i, bytes.subarray(i * BLOCK, (i + 1) * BLOCK)];
+            for (let i = first; i < end; ++i)
+                yield [i, bytes.subarray((i - first) * BLOCK, (i + 1 - first) * BLOCK)];
+            first = end;
         }
     }
 
     async #boot() {
         let first;
-        for await (const [i, block] of this.#blocks(BOOT, MAIN - BOOT, true)) {
-            if (i === BOOT) first = block;
+        for await (const [i, block] of this.#blocks(BOOT_POSITIONS)) {
+            if (i === 0) first = block;
             else if (!equal(block, BLANK)) throw new Error('Unexpected data after the SPL');
         }
         return first;
     }
 
     async #matchKernel(start, kernel) {
-        for await (const [i, block] of this.#blocks(start, Math.ceil(kernel.length / BLOCK), true)) {
-            const offset = (i - start) * BLOCK;
+        const positions = goodBlocks(start, await this.#scan(start), 0, kernel.length);
+        if (positions.length * BLOCK < kernel.length) return false;
+        for await (const [i, block] of this.#blocks(positions)) {
+            const offset = i * BLOCK;
             const bytes = kernel.subarray(offset, offset + BLOCK);
             if (!equal(bytes, block.subarray(0, bytes.length))) return false;
         }
@@ -127,14 +158,23 @@ export class Rescue {
     async #compare(pair, verify) {
         const changes = new Map();
         const text = `${verify ? 'Verifying' : 'Checking'} ${pair.name}`;
-        this.#progress(text, 0, pair.count);
-        for await (const [i, block] of this.#blocks(pair.start, pair.count)) {
-            if (!equal(block, target(pair, i))) {
-                if (verify) throw new Error(`${pair.name} independent readback failed at block ${i - pair.start}`);
-                if (i === pair.start && pair.slot === this.#slot) throw new Error('Kernel identity changed');
-                changes.set(i, await hash(block));
+        const total = Math.ceil(pair.kernel.length / BLOCK) + Math.ceil(pair.root.length / BLOCK);
+        this.#progress(text, 0, total);
+        const markers = await this.#scan(pair.start);
+        let done = 0;
+        for (const [label, offset, data] of [['kernel', 0, pair.kernel], ['filesystem', KERNEL, pair.root]]) {
+            const positions = goodBlocks(pair.start, markers, offset, data.length);
+            if (positions.length * BLOCK < data.length)
+                throw new Error(`Not enough good NAND blocks for ${pair.name} ${label}`);
+            for await (const [i, block] of this.#blocks(positions)) {
+                const logical = pair.start + offset + i;
+                if (!equal(block, target(pair, logical))) {
+                    if (verify) throw new Error(`${pair.name} independent readback failed at block ${offset+i}`);
+                    if (logical === pair.start && pair.slot === this.#slot) throw new Error('Kernel identity changed');
+                    changes.set(positions[i], {logical, before: await hash(block)});
+                }
+                if (++done % BATCH === 0 || done === total) this.#progress(text, done, total);
             }
-            if ((i + 1) % BATCH === 0) this.#progress(text, i + 1 - pair.start, pair.count);
         }
         return changes;
     }
@@ -156,9 +196,13 @@ export class Rescue {
         for (const pair of this.#pairs) {
             pair.changes = await this.#compare(pair, false);
             const kernels = [...pair.changes.keys()].filter(i => i < pair.start + KERNEL).length;
-            summary.push(`${pair.name}: ${kernels} kernel and ${pair.changes.size - kernels} filesystem blocks to replace.`);
+            let bad = 0;
+            for (let byte of this.#maps.get(pair.start))
+                for (; byte; byte &= byte - 1) ++bad;
+            summary.push(`${pair.name}: ${bad} bad blocks skipped. ${kernels} kernel and ${pair.changes.size - kernels} filesystem blocks to replace.`);
             if (pair.changes.size) changed = true;
         }
+        for (const start of this.#maps.keys()) await this.#scan(start);
         summary.push(this.#bootNeeded ? 'The factory SPL will be written last.' : 'The factory SPL already matches.');
         if (this.#flag === 2) summary.push('Warning: Recovery is pending. The stock updater may run on restart.');
         return {summary: summary.join('\n'), changed};
@@ -193,18 +237,21 @@ export class Rescue {
         for (const pair of this.#pairs) {
             const changes = pair.changes;
             if (changes.size) {
+                if (pair.start === MAIN) await this.#scan(pair.start);
                 await this.#rom.load(ENTRY, pair.writer);
                 const message = `Restoring ${pair.name}. Keep USB connected.`;
                 this.#progress(message, 0, changes.size);
                 let done = 0;
                 // Descending: filesystem superblock last, kernel header last of all.
                 for (const i of [...changes.keys()].reverse()) {
-                    await this.#write(i, target(pair, i), changes.get(i));
+                    const {logical, before} = changes.get(i);
+                    await this.#write(i, target(pair, logical), before);
                     this.#progress(message, ++done, changes.size);
                 }
                 await this.#rom.load(ENTRY, this.#kit.reader);
             }
             await this.#compare(pair, true);
+            await this.#scan(pair.start);
         }
         this.#progress('Checking the SPL again. Keep USB connected.');
         if (!equal(await hash(await this.#boot()), this.#bootHash)) throw new Error('SPL changed during rescue');

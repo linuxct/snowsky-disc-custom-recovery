@@ -293,6 +293,9 @@ static int inspect(void) {
     u32 config, protection;
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
+#ifdef READ_RESCUE
+    if (M->command == RESCUE_SCAN) return rescue_io(chip, protection);
+#endif
 #ifdef RESCUE
     if (M->command == RESCUE_CMD) return rescue_io(chip, protection);
 #endif
@@ -392,6 +395,9 @@ void probe(void) {
 #endif
 #if defined(READ_RECOVERY) || defined(WRITE_RECOVERY)
     case RECOVERY_CMD:
+#endif
+#ifdef READ_RESCUE
+    case RESCUE_SCAN:
 #endif
 #ifdef RESCUE
     case RESCUE_CMD:

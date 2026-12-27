@@ -2,6 +2,7 @@
 // DISC X2000 mask ROM. The caller authenticates the kit and enforces the NAND allowlist.
 export const BASE = 0xb2401000, ENTRY = 0xb2401800, READBACK = 0xa0400000;
 export const READ_RESCUE = 0x52534352, WRITE_RESCUE = 0x52534357;
+export const SCAN_RESCUE = 0x5253434d;
 const INCOMING = 0xa0600000, BLOCK = 128 << 10, BOOT = 264, MAIN = 280, END = 1368;
 const SRAM_END = 0xb2404000, CHUNK = 16 << 10;
 const REQUEST = 0x31514552, DONE = 0x314e4f44, MESSAGE = 64;
@@ -25,7 +26,7 @@ const ERRORS = [
     'PLAY changed during boot selection', 'MainOS kernel SHA-256 mismatch',
     'Recovery kernel SHA-256 mismatch', 'insufficient good MainOS blocks',
     'SPL ECC not clean', 'NAND protection already off; power cycle first',
-    'SPL is no longer stock', 'on-device Custom SPL hash mismatch', 'NAND ECC not clean',
+    'SPL is no longer stock', 'on-device Custom SPL hash mismatch', 'Uncorrectable NAND ECC',
     'Block changed since inspection', 'Block transfer SHA-256 mismatch',
     'boot changed or not eligible for stock restore', 'Stock kernel identity mismatch',
 ];
@@ -42,9 +43,12 @@ function output({status, bytesWritten}, size) {
 function checkRequest(command, index, chip) {
     if (!isChip(chip) && !(chip === 0 && command === READ_RESCUE && index === BOOT))
         throw new Error('Invalid or missing NAND ID');
-    if (Number.isInteger(index) && index >= 0 && index < END) {
-        if (command === READ_RESCUE && index % 8 === 0) return;
-        if (command === WRITE_RESCUE && (index <= BOOT || index >= MAIN)) return;
+    if (command === SCAN_RESCUE && (index === 0 || index === MAIN)) return;
+    if (Number.isInteger(index) && index >= 0) {
+        const base = index & 0xffff;
+        if (command === READ_RESCUE && index < (255 << 16) && base < END && base % 8 === 0 &&
+            (base < BOOT || base >= MAIN || base === index)) return;
+        if (command === WRITE_RESCUE && index < END && (index <= BOOT || index >= MAIN)) return;
     }
     throw new Error('Invalid rescue request');
 }
@@ -69,10 +73,13 @@ function reply(bytes, args) {
     if (((held | bouncing) & ~KEYS) || (held & bouncing)) fail('Invalid button state');
     if (!isChip(chip) || (expected && chip !== expected)) fail('Unexpected NAND ID');
     // pb is the ECC block mask, pe the count across up to two physical reads.
-    if (command === READ_RESCUE) {
-        let count = 0;
+    if (command === SCAN_RESCUE) {
+        if (pb || pe) fail('Invalid marker scan status');
+    } else if (command === READ_RESCUE) {
+        let count = 0, returned = 8;
         for (let bits = pb; bits; bits &= bits - 1) ++count;
-        if (pb > 255 || pe < count || pe > count * 64) fail('Invalid read ECC status');
+        for (let bits = index >>> 16; bits; bits &= bits - 1) --returned;
+        if (pb >= (1 << returned) || pe < count || pe > count * 64) fail('Invalid read ECC status');
     } else {
         if (pb > 1 || pe < 2 * pb || pe > (pb + 1) * 64) fail('Invalid write ECC status');
         if (index === BOOT && (pb || pe)) fail('Unsafe boot write reply');
@@ -246,7 +253,7 @@ export class WebRom {
         [REQUEST, ...args].forEach((value, i) => view.setUint32(i * 4, value, true));
         await this.#transfer(BASE, bytes);
         await this.#control(4, ENTRY);
-        const delay = command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
+        const delay = command === SCAN_RESCUE ? 600 : command === READ_RESCUE ? 120 : index === BOOT ? 2000 : 250;
         await this.#wait(null, delay);
         return reply(await this.#read(BASE, MESSAGE), args);
     }

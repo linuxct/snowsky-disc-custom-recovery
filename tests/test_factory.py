@@ -89,6 +89,7 @@ class FactoryBoard:
         self.keys = keys
         self.samples = 0
         self.loads = set()
+        self.markers = {}
 
     def run(self, start, stop):
         # The USB diagnostic also hashes the complete uImage on the modeled CPU.
@@ -140,7 +141,7 @@ class FactoryBoard:
                 assert bool(addr & 4096) == bool(self.page & 0x20000)
             addr &= ~4096
             if addr == 2048:
-                self.fifo = iter([0xffffffff])
+                self.fifo = iter([self.markers.get(self.page, 0xffffffff)])
                 return
             for base, part in self.parts.items():
                 start = self.page + addr - base
@@ -177,6 +178,18 @@ class Factory(unittest.TestCase):
             path, = directory.glob(f'kernel_{name}_*.bin')
             with path.open('rb') as f:
                 cls.kernels[offset] = f.read(size)
+
+    def test_stock_kernel_loading_skips_page_zero_spare_markers(self):
+        for target, flag in ((MAIN, b'ota:kernel'), (REC, b'ota:kernel2')):
+            block = 128 << 10
+            image = bytearray(self.kernels[target][:3 * block])
+            struct.pack_into('>I', image, 12, len(image) - 64)
+            physical = bytes(block) + image[:block] + bytes(block) + image[block:]
+            board = FactoryBoard(self.original, {target: physical}, flag, itertools.repeat(0))
+            board.markers = {target: 0xfffffffe, target + block + 2048: 0,
+                             target + 2 * block: 0xffffff00}
+            board.run(0x92403120, ENTRY)
+            self.assertEqual(board.uc.mem_read(0xefffc0, len(image)), image)
 
     def test_patch_scope_and_idempotence(self):
         for image, codes in [(self.original, (1, 0x3e, 0x20)), (self.patched, (0x20, 0x3e, 0x24))]:
