@@ -1,0 +1,17 @@
+{{- $build := getenv "HUGO_RESCUE_ID" -}}
+<section id="disc-rescue" aria-label="WebUSB flasher">
+  <div class="rescue-label"><span>Mask ROM · WebUSB</span> <span>Experimental</span></div>
+  <label for="firmware">Stock firmware</label>
+  <select id="firmware" disabled autocomplete="off"><option>Loading versions…</option></select>
+  <label class="scope"><input type="checkbox" id="mainos" disabled autocomplete="off"> Also restore MainOS</label>
+  <p id="scope-note">Restores the factory SPL and Recovery. Leaves MainOS installed.</p>
+  <div class="connect-help"><strong>Mask ROM:</strong> Power off the Disc. Hold <strong>VOL−</strong>, connect a USB data cable, then release VOL−. The screen stays blank. Connect only one Disc.</div>
+  <p id="rescue-report"></p>
+  <button id="rescue-action" type="button" disabled>Restore SPL and Recovery</button>
+  <progress id="rescue-progress" aria-label="Rescue progress" hidden></progress>
+  <p id="rescue-status" role="status">{{ if $build }}Loading the rescue tool…{{ else }}Rescue files unavailable in this preview.{{ end }}</p>
+  <noscript>Enable JavaScript to use WebUSB or use the offline scripts below.</noscript>
+</section>
+{{- if $build }}
+<script type="module" src="{{ printf "rescue/%s/app.mjs" $build | relURL }}"></script>
+{{- end }}

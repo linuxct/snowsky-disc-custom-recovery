@@ -3,6 +3,7 @@ name: SDCR website
 on:
   push:
     branches: [gh-pages]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,11 +15,55 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
+    env:
+      ENGINE_SHA: 0e6bfc6dfb6e69eb215af836a03546ed63491453
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.ENGINE_SHA }}
+          path: .build/engine
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: linuxct/snowsky-disc-firmware-archive
+          ref: 74e5a396e4f9549690f649af49b3f7007b913ab1
+          path: .build/engine/.build/firmware-archive
+          persist-credentials: false
+      - name: Resolve stable DISC releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api 'repos/linuxct/snowsky-disc-firmware-archive/releases?per_page=100' > .build/engine/.build/web-releases.json
+      - name: Prepare the verified factory SPL and cross compiler
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools python3-venv
+          python3 -m venv venv
+          venv/bin/pip install pycryptodome==3.23.0 pyusb==1.3.1 unicorn==2.1.4
+          echo "$PWD/venv/bin" >> "$GITHUB_PATH"
+          curl -fsSLO https://github.com/ballaswag/k1-discovery/releases/download/1.0.0/mips-gcc720-glibc229.tar.gz
+          echo 'c0415a857c6b384820ec61b8a30c89e528585f3ef07d580fc856e80313c9d2e8  mips-gcc720-glibc229.tar.gz' | sha256sum -c -
+          tar xzf mips-gcc720-glibc229.tar.gz
+          echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
+          # Only the reviewed boot image, not the old scripts, probes or Recovery.
+          curl -fsSLO https://github.com/linuxct/snowsky-disc-custom-recovery/releases/download/v0.1.0/sdcr-rescue.zip
+          echo '2651cda32d462609d3111a03e72b85d69b37e7d3660540433d4bc5ebc44ebf05  sdcr-rescue.zip' | sha256sum -c -
+          unzip -p sdcr-rescue.zip stock-boot.bin > stock-boot.bin
+          echo "SPL_STOCK=$PWD/stock-boot.bin" >> "$GITHUB_ENV"
+      - name: Build and verify the WebUSB and offline rescue kits
+        working-directory: .build/engine
+        run: |
+          node --test tests/*.test.mjs
+          GITHUB_SHA="$ENGINE_SHA" make -j"$(nproc)" CROSS=mips-linux-gnu- rescue-web rescue-test
+          cd .build/rescue-web
+          sha256sum -c sdcr-rescue.zip.sha256
+          id=$(<../rescue-web-id)
+          echo "$id  $id/catalog.json" | sha256sum -c -
+          echo "HUGO_RESCUE_ID=$id" >> "$GITHUB_ENV"
       - name: Build with Hugo
         env:
           HUGO_VERSION: 0.172.4
@@ -29,6 +74,9 @@ jobs:
           echo "$HUGO_SHA256  hugo.tar.gz" | sha256sum -c -
           tar -xzf hugo.tar.gz hugo
           ./hugo --source "$GITHUB_WORKSPACE/site" --minify --panicOnWarning
+          cd "$GITHUB_WORKSPACE"
+          cp -a .build/engine/.build/rescue-web site/public/rescue
+          grep -Fq "rescue/$HUGO_RESCUE_ID/app.mjs" site/public/index.html
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site/public

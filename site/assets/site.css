@@ -179,6 +179,62 @@ blockquote strong { color: var(--action); }
 blockquote p { margin: 0; }
 footer { border-top: 1px solid var(--rule); }
 
+#disc-rescue {
+  border: 1px solid #334358;
+  border-radius: 1.15rem;
+  padding: clamp(1rem, 3.5vw, 1.65rem);
+  margin: 1.5rem 0;
+  background: #0c1523;
+  font-size: 1.045rem;
+  line-height: 1.45;
+}
+.rescue-label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  justify-content: space-between;
+  color: var(--link-color);
+  font-weight: 850;
+  font-size: .88rem;
+  letter-spacing: .035em;
+  margin-bottom: 1rem;
+}
+.rescue-label span:last-child, #disc-rescue .danger { color: var(--action); }
+#disc-rescue label { font-weight: 800; color: var(--heading-color); }
+#disc-rescue :is(select, button) {
+  box-sizing: border-box;
+  background: var(--background-color);
+  border: 1px solid #435671;
+  color: var(--heading-color);
+  padding: .65rem .9rem;
+  font: inherit;
+  font-weight: 700;
+  min-height: 2.85rem;
+  border-radius: .65rem;
+}
+#disc-rescue :is(select, progress) { width: 100%; margin-top: .5rem; }
+#disc-rescue :is(select, input, button):focus-visible { outline: 2px solid var(--action); outline-offset: 3px; }
+#disc-rescue .scope { display: flex; align-items: center; gap: .6rem; padding: 1rem 0 .25rem; }
+.scope input { margin: 0; width: 1.25rem; height: 1.25rem; }
+#disc-rescue :is(input, progress) { accent-color: var(--link-color); }
+#disc-rescue p { margin: 0; }
+#scope-note, #rescue-status { font-size: .96rem; color: #b4c3d6; }
+.connect-help { padding: .9rem 0 0; margin-top: 1rem; border-top: 1px solid var(--rule); }
+#rescue-report:not(:empty) { white-space: pre-line; margin-top: 1rem; color: var(--heading-color); }
+#disc-rescue :is(button, input, select):enabled { cursor: pointer; }
+#disc-rescue #rescue-action {
+  margin: 1.1rem 0 .65rem;
+  background: var(--action);
+  color: #14100a;
+  border: 0;
+  font-weight: 850;
+  max-width: 100%;
+  white-space: normal;
+}
+#disc-rescue #rescue-action:enabled:hover { background: #ffd383; }
+#disc-rescue button:disabled { opacity: .63; }
+
 @media (max-width: 60rem) {
   .guide { display: block; max-width: 44rem; margin: auto; }
   aside { display: none; }
@@ -200,6 +256,6 @@ footer { border-top: 1px solid var(--rule); }
   article { font-size: 1.065rem; }
 }
 @media (max-width: 24rem) {
-  header nav a:nth-child(2) { display: none; }
+  header nav a:last-child { display: none; }
   .actions { gap: .75rem; font-size: .875rem; }
 }

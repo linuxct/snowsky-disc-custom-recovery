@@ -42,19 +42,15 @@ With the help of discfw's developer, [u/oleg_antonyan](https://www.reddit.com/us
 
 ## What if all goes wrong? Emergency rescue {#rescue}
 
-Obviously, modifying the SPL/bootloader introduces a new risk: What happens if something goes wrong while it gets installed? The device would not boot anymore, neither to recovery or to MainOS. 
+If the Disc won't boot, you can restore it over USB from Chrome on a computer or an Android device with USB host support. On Windows, [set up WinUSB](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) first.
 
-Thankfully the device can be easily restored using a PC and the Disc's "Mask ROM" mode, which can be easily accessed by powering off or rebooting by pressing the power button for a few seconds, and then booting the device with the VOL - key pressed. You will know you are in Mask ROM if you see the screen's backlight is on, but the screen remains blank.
+{{< rescue >}}
 
-Then, to restore the device, I've prepared an emergency rescue package for Windows, macOS and Linux, which includes original copies of the following:
+**Prefer offline scripts?** Download the [rescue ZIP](rescue/sdcr-rescue.zip) and [SHA-256](rescue/sdcr-rescue.zip.sha256), then follow the [Windows, macOS or Linux instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#offline-scripts).
 
-* FiiO's bootloader (SPL).
-* FiiO's Recovery kernel.
-* FiiO's Recovery filesystem.
+Both methods restore FiiO's SPL and Recovery (kernel and filesystem). **Also restore MainOS** replaces your installed firmware as well. Neither method writes userdata or clears a pending update. Keep USB connected until verification finishes. If anything fails, stop and save the error.
 
-Running the script will allow you to restore the original bootloader and recovery partitions. This does not restore MainOS or erase your user data, it's only intended to recover the device's original boot and recovery mechanisms.
-
-**Emergency rescue instructions**: [https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue)
+Rescue refuses unknown layouts, bad blocks and NAND `e5b2`, which isn't in the factory SPL's chip table. If you have an unsupported Disc and don't mind sharing it, please attach the original SPL backup from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Please don't upload userdata.
 
 ## How to install it {#install}
 
