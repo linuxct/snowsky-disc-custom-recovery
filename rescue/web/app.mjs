@@ -89,7 +89,8 @@ try {
 } catch (error) {
     firmware.replaceChildren(new Option('Firmware unavailable'));
     status.classList.add('danger');
-    progress(`${error.message} Use the offline rescue kit.`);
+    progress('Reload the page or use the offline kit.');
+    field('rescue-report').textContent = error.message;
 } finally {
     panel.removeAttribute('data-loading');
 }
