@@ -7,6 +7,7 @@ const field = id => panel.querySelector(`#${id}`);
 const firmware = field('firmware'), scope = field('scope'), mainos = field('mainos');
 const action = field('rescue-action'), size = field('rescue-size');
 const status = field('rescue-status'), meter = field('rescue-progress');
+const canRestore = isSupported() && navigator.userAgentData?.brands?.some(({brand}) => brand === 'Google Chrome');
 let versions;
 
 function progress({message, current, total}) {
@@ -26,10 +27,9 @@ function selected() {
 
 function select() {
     size.textContent = `${(selected().downloadBytes / 1048576).toFixed(1)} MiB`;
-    firmware.disabled = scope.disabled = false;
-    action.disabled = !isSupported();
-    progress({message: action.disabled ? 'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.' :
-        'Selecting the Disc starts the restore. Keep it connected until it reboots.'});
+    firmware.disabled = scope.disabled = action.disabled = false;
+    progress({message: canRestore ? 'Selecting the Disc starts the restore. Keep it connected until it reboots.' :
+        'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.'});
 }
 
 async function run() {
@@ -54,6 +54,15 @@ async function run() {
     }
 }
 
+if (!canRestore) {
+    // Native disabled buttons swallow clicks and keyboard activation.
+    action.setAttribute('aria-disabled', 'true');
+    action.disabled = false;
+    action.addEventListener('click', () => {
+        window.alert('This browser is not supported. Switch to Google Chrome with WebUSB enabled to restore your Disc.');
+    });
+}
+
 try {
     versions = (await catalog(import.meta.url)).map(({tag, recovery, images}) => ({tag, recovery,
         repair: createStockRescue({images, includeMainOS: false}),
@@ -61,7 +70,7 @@ try {
     firmware.replaceChildren(...versions.map(v => new Option(`FiiO ${v.tag} · Recovery v${v.recovery}`, v.tag)));
     firmware.selectedIndex = 0;
     field('recovery').checked = true;
-    action.addEventListener('click', run);
+    if (canRestore) action.addEventListener('click', run);
     scope.addEventListener('change', select);
     firmware.addEventListener('change', select);
     select();
