@@ -154,8 +154,8 @@ footer a:first-child { margin-right: auto; }
   h1 { margin-bottom: 1.35rem; font-size: 2rem; }
   h2 { font-size: 1rem; }
   .connection { display: contents; }
-  .setup { grid-area: setup; display: flex; align-items: center; font-size: .9rem; padding-bottom: 1.4rem; }
-  .setup img { width: 44%; margin: 0 -2% 0 -7%; }
+  .setup { grid-area: setup; font-size: .9rem; padding-bottom: 1.4rem; }
+  .setup img { max-width: 16rem; margin-bottom: 1rem; }
   .setup ol { margin-top: .35rem; }
   .setup li { padding-left: .1em; margin-top: .2rem; }
   .restore fieldset, .download { margin-top: 1.25rem; }
@@ -165,7 +165,6 @@ footer a:first-child { margin-right: auto; }
 @media (max-width: 23rem) {
   body { padding-inline: 1rem; }
   h1 { font-size: 1.85rem; }
-  .setup img { display: none; }
   .restore fieldset label { font-size: .94rem; }
   .restore small { font-size: .85rem; }
   footer a:last-child svg { display: none; }
