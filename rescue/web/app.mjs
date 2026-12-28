@@ -5,7 +5,8 @@ import {Rescue} from './restore.mjs';
 
 const panel = document.querySelector('#disc-rescue');
 const field = id => panel.querySelector(`#${id}`);
-const firmware = field('firmware'), mainos = field('mainos'), action = field('rescue-action');
+const firmware = field('firmware'), scope = field('scope'), mainos = field('mainos');
+const action = field('rescue-action'), size = field('rescue-size');
 const status = field('rescue-status'), meter = field('rescue-progress');
 const supported = Boolean(window.isSecureContext && navigator.usb && window.top === window);
 let versions;
@@ -22,16 +23,12 @@ function progress(message, current, total) {
 
 function select() {
     const version = versions[firmware.selectedIndex];
-    const size = downloadSize(version, mainos.checked) / 1048576;
-    field('scope-note').textContent = mainos.checked ?
-        'Replaces your installed MainOS kernel and filesystem too. No automatic backup.' :
-        'Restores the factory SPL and Recovery. Leaves MainOS installed.';
-    field('scope-note').classList.toggle('danger', mainos.checked);
-    firmware.disabled = mainos.disabled = false;
+    size.textContent = `${(downloadSize(version, mainos.checked) / 1048576).toFixed(1)} MiB`;
+    firmware.disabled = scope.disabled = false;
     action.disabled = !supported;
-    action.textContent = mainos.checked ? 'Restore SPL, Recovery and MainOS' : 'Restore SPL and Recovery';
-    progress(supported ? `${size.toFixed(1)} MiB · Starts on device selection. Reboots after verification.` :
-        'Open this page directly in Chrome with WebUSB, or use the offline scripts below.');
+    action.textContent = mainos.checked ? 'Restore and replace MainOS' : 'Restore via USB';
+    progress(supported ? 'Selecting the Disc starts the restore. Keep it connected until it reboots.' :
+        'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.');
 }
 
 function guard(event) {
@@ -42,7 +39,7 @@ function guard(event) {
 async function run() {
     if (action.disabled) return;
     const version = versions[firmware.selectedIndex], full = mainos.checked;
-    firmware.disabled = mainos.disabled = action.disabled = true;
+    firmware.disabled = scope.disabled = action.disabled = true;
     action.textContent = 'Connecting…';
     progress('Select the X2000 USB device.');
     let rom, session, wake;
@@ -58,16 +55,16 @@ async function run() {
         session = new Rescue(rom, kit, progress);
         const changed = await session.restore(summary => { field('rescue-report').textContent = summary; });
         action.textContent = 'Verified';
-        progress(changed ? 'All selected images verified. Reboot requested.' :
-            'All selected images already match. No NAND writes. Reboot requested.');
+        progress(changed ? 'Restore complete. Reboot requested.' :
+            'Everything already matched. Nothing was written. Reboot requested.');
     } catch (error) {
         if (session?.verified) {
             action.textContent = 'Verified';
             status.classList.add('danger');
-            progress(`Images verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, power it off and restart it manually.`);
+            progress(`Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.`);
         } else if (!rom && error.name === 'NotFoundError') {
             select();
-            progress('No Disc selected. No writes.');
+            progress('No Disc selected. Nothing was written. Select the Disc to start restoring.');
         } else {
             action.textContent = 'Stopped';
             status.classList.add('danger');
@@ -81,14 +78,18 @@ async function run() {
 }
 
 action.addEventListener('click', run);
-mainos.addEventListener('change', select);
+scope.addEventListener('change', select);
 firmware.addEventListener('change', select);
 try {
     versions = await catalog();
     firmware.replaceChildren(...versions.map(v => new Option(`FiiO ${v.tag} · Recovery v${v.recovery}`, v.tag)));
     firmware.selectedIndex = 0;
-    mainos.checked = false;
+    field('recovery').checked = true;
     select();
 } catch (error) {
-    progress(`Cannot load firmware: ${error.message} Use the offline scripts below.`);
+    firmware.replaceChildren(new Option('Firmware unavailable'));
+    status.classList.add('danger');
+    progress(`${error.message} Use the offline rescue kit.`);
+} finally {
+    panel.removeAttribute('data-loading');
 }

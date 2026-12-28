@@ -27,11 +27,11 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 
 ## Emergency rescue
 
-**[Open the WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/#rescue)** in Chrome on a computer or an Android device with USB host support. Use a data cable and stable power. On Windows, use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the Mask ROM device **`A108:EAEF`** only.
+**[Open the WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/)** in Chrome on a computer or an Android device with USB host support. Use a data cable and stable power. On Windows, use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the Mask ROM device **`A108:EAEF`** only.
 
 1. Power off the DISC. Hold **VOL−**, connect USB, then release VOL−. The screen stays blank in Mask ROM. Disconnect other DISC players.
-2. Choose a FiiO firmware. Rescue restores the factory **SPL and Recovery** (kernel and filesystem). Select **Also restore MainOS** only to replace your installed OS too. No automatic backup.
-3. Click **Restore** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
+2. Choose a FiiO firmware. **SPL and Recovery** keeps your installed OS. **SPL, Recovery and MainOS** also replaces it, without a backup.
+3. Click **Restore via USB** or **Restore and replace MainOS** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
 
 > Experimental. Rescue skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops if the map changes, space runs out or required data is unreadable. The SPL cannot be relocated. Unknown layouts, unknown NAND and `e5b2` are unsupported. An interrupted SPL needs a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
 
