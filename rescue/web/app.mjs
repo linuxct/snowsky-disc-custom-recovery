@@ -26,7 +26,6 @@ function select() {
     size.textContent = `${(downloadSize(version, mainos.checked) / 1048576).toFixed(1)} MiB`;
     firmware.disabled = scope.disabled = false;
     action.disabled = !supported;
-    action.textContent = mainos.checked ? 'Restore and replace MainOS' : 'Restore via USB';
     progress(supported ? 'Selecting the Disc starts the restore. Keep it connected until it reboots.' :
         'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.');
 }
@@ -40,7 +39,6 @@ async function run() {
     if (action.disabled) return;
     const version = versions[firmware.selectedIndex], full = mainos.checked;
     firmware.disabled = scope.disabled = action.disabled = true;
-    action.textContent = 'Connecting…';
     progress('Select the X2000 USB device.');
     let rom, session, wake;
     try {
@@ -49,26 +47,22 @@ async function run() {
         rom = await WebRom.open();
         window.addEventListener('beforeunload', guard);
         wake = await navigator.wakeLock?.request('screen').catch(() => null);
-        action.textContent = `Restoring FiiO ${version.tag}…`;
-        progress('Downloading and verifying firmware…');
+        progress(`Downloading and verifying FiiO ${version.tag}…`);
         const kit = await prepare(version, full, progress, rom.signal);
         session = new Rescue(rom, kit, progress);
         const changed = await session.restore(summary => { field('rescue-report').textContent = summary; });
-        action.textContent = 'Verified';
-        progress(changed ? 'Restore complete. Reboot requested.' :
+        progress(changed ? 'Restore verified. Reboot requested.' :
             'Everything already matched. Nothing was written. Reboot requested.');
     } catch (error) {
         if (session?.verified) {
-            action.textContent = 'Verified';
             status.classList.add('danger');
-            progress(`Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.`);
+            progress(`Restore verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.`);
         } else if (!rom && error.name === 'NotFoundError') {
             select();
             progress('No Disc selected. Nothing was written. Select the Disc to start restoring.');
         } else {
-            action.textContent = 'Stopped';
             status.classList.add('danger');
-            progress(`${error.message} ${session?.mayHaveWritten ? 'Restoration incomplete or uncertain. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`);
+            progress(`Restore stopped. ${error.message} ${session?.mayHaveWritten ? 'Restoration incomplete or uncertain. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`);
         }
     } finally {
         window.removeEventListener('beforeunload', guard);

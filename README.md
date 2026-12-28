@@ -31,7 +31,7 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 
 1. Power off the DISC. Hold **VOL−**, connect USB, then release VOL−. The screen stays blank in Mask ROM. Disconnect other DISC players.
 2. Choose a FiiO firmware. **SPL and Recovery** keeps your installed OS. **SPL, Recovery and MainOS** also replaces it, without a backup.
-3. Click **Restore via USB** or **Restore and replace MainOS** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
+3. Click **Restore via USB** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
 
 > Experimental. Rescue skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops if the map changes, space runs out or required data is unreadable. The SPL cannot be relocated. Unknown layouts, unknown NAND and `e5b2` are unsupported. An interrupted SPL needs a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
 
