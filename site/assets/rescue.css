@@ -89,6 +89,28 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 }
 .version { position: relative; margin-top: .5rem; }
 .version select { appearance: none; padding-right: 2.75rem; font-weight: 600; }
+.version option { background: var(--background-color); color: var(--heading-color); font: inherit; }
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .version select, .version select::picker(select) { appearance: base-select; }
+  .version select::picker-icon { display: none; }
+  .version select::picker(select) {
+    background: var(--background-color);
+    color: var(--heading-color);
+    border: 1px solid var(--field);
+    border-radius: .55rem;
+    padding: .25rem;
+    margin-block: .35rem;
+    box-shadow: 0 .4rem 1rem #0002;
+  }
+  .version option {
+    padding: .7rem .75rem;
+    border-radius: .35rem;
+    cursor: pointer;
+  }
+  .version option:checked { color: var(--action); font-weight: 800; }
+  .version option::checkmark { order: 1; margin-inline-start: auto; }
+  .version option:is(:hover, :focus-visible) { background: var(--hover); }
+}
 .version::after, .help summary::after {
   content: '';
   width: .45rem;
@@ -100,7 +122,7 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 }
 .version::after { position: absolute; top: calc(50% - .25rem); right: 1.15rem; }
 .help summary::after { margin-right: .4rem; }
-.help[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.help[open] summary::after, .version:has(select:open)::after { transform: translateY(2px) rotate(225deg); }
 .restore fieldset { border: 0; padding: 0; margin: 1.6rem 0 0; min-width: 0; }
 .restore legend { padding: 0; }
 .restore fieldset label {
