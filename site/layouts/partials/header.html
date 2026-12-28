@@ -6,6 +6,8 @@
   {{ if .IsHome }}
   <a href="#features">Features</a>
   <a href="{{ "rescue/" | relURL }}">Emergency rescue</a>
+  {{ else if eq .Params.operation "install" }}
+  <a href="{{ site.Home.RelPermalink }}#install">Installation guide</a>
   {{ else }}
   <a href="{{ site.Home.RelPermalink }}#rescue">Recovery guide</a>
   {{ end }}

@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      ENGINE_SHA: 0a21505adb0bd638cc7092a45aa34f3428b22021
+      ENGINE_SHA: f13da8806bc90ade8c9b2b36c50e84270b25edd1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,11 +33,12 @@ jobs:
           ref: 74e5a396e4f9549690f649af49b3f7007b913ab1
           path: .build/engine/.build/firmware-archive
           persist-credentials: false
-      - name: Resolve stable DISC releases
+      - name: Resolve stable DISC firmware and the latest SDCR release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api 'repos/linuxct/snowsky-disc-firmware-archive/releases?per_page=100' > .build/engine/.build/web-releases.json
-      - name: Prepare the verified factory SPL and cross compiler
+        working-directory: .build/engine
+        run: python3 web_releases.py
+      - name: Prepare the verified cross compiler
         working-directory: ${{ runner.temp }}
         run: |
           sudo apt-get update
@@ -49,22 +50,22 @@ jobs:
           echo 'c0415a857c6b384820ec61b8a30c89e528585f3ef07d580fc856e80313c9d2e8  mips-gcc720-glibc229.tar.gz' | sha256sum -c -
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
-          # Only the reviewed boot image, not the old scripts, probes or Recovery.
-          curl -fsSLO https://github.com/linuxct/snowsky-disc-custom-recovery/releases/download/v0.1.0/sdcr-rescue.zip
-          echo '2651cda32d462609d3111a03e72b85d69b37e7d3660540433d4bc5ebc44ebf05  sdcr-rescue.zip' | sha256sum -c -
-          unzip -p sdcr-rescue.zip stock-boot.bin > stock-boot.bin
-          echo "SPL_STOCK=$PWD/stock-boot.bin" >> "$GITHUB_ENV"
-      - name: Build and verify the WebUSB and offline rescue kits
+      - name: Build and verify the USB installer, stock rescue and offline kit
         working-directory: .build/engine
         run: |
           node --test tests/*.test.mjs
-          GITHUB_SHA="$ENGINE_SHA" make -j"$(nproc)" CROSS=mips-linux-gnu- rescue-web rescue-test
-          cd .build/rescue-web
-          sha256sum -c sdcr-rescue.zip.sha256
-          id=$(<../rescue-web-id)
-          test -s "$id/index.mjs"
-          echo "$id  $id/catalog.json" | sha256sum -c -
-          echo "HUGO_RESCUE_ID=$id" >> "$GITHUB_ENV"
+          python3 tests/test_web_install.py
+          python3 tests/test_web_releases.py
+          GITHUB_SHA="$ENGINE_SHA" make -j"$(nproc)" CROSS=mips-linux-gnu- rescue-web
+          SPL_STOCK="$PWD/.build/web-stock-boot.bin" make CROSS=mips-linux-gnu- rescue-test
+          cd .build
+          (cd rescue-web && sha256sum -c sdcr-rescue.zip.sha256)
+          for page in rescue install; do
+            id=$(<"$page-web-id")
+            echo "$id  $page-web/$id/catalog.json" | sha256sum -c -
+            (cd "$page-web/$id" && jq -r '.modules | to_entries[] | "\(.value)  \(.key)"' catalog.json | sha256sum -c -)
+            echo "HUGO_${page^^}_ID=$id" >> "$GITHUB_ENV"
+          done
       - name: Build with Hugo
         env:
           HUGO_VERSION: 0.172.4
@@ -76,9 +77,15 @@ jobs:
           tar -xzf hugo.tar.gz hugo
           ./hugo --source "$GITHUB_WORKSPACE/site" --minify --panicOnWarning
           cd "$GITHUB_WORKSPACE"
-          cp -a .build/engine/.build/rescue-web/. site/public/rescue/
-          grep -Fq "rescue/$HUGO_RESCUE_ID/app.mjs" site/public/rescue/index.html
-          grep -Fq '/snowsky-disc-custom-recovery/rescue/' site/public/index.html
+          cp .build/engine/.build/web-release-id.txt site/public/
+          for page in rescue install; do
+            cp -a ".build/engine/.build/$page-web/." "site/public/$page/"
+            id=$(<".build/engine/.build/$page-web-id")
+            test -s "site/public/$page/data/index.html"
+            test -s "site/public/$page/$id/index.html"
+            grep -Fq "$page/$id/app.mjs" "site/public/$page/index.html"
+            grep -Fq "/snowsky-disc-custom-recovery/$page/" site/public/index.html
+          done
           if grep -Fq '/app.mjs' site/public/index.html; then exit 1; fi
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:

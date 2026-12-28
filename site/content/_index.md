@@ -54,13 +54,23 @@ Unknown layouts and NAND `e5b2` are unsupported. If you have an unsupported Disc
 
 ## How to install it {#install}
 
-I've updated my Custom Firmware Installer applet (v0.4.0) to include SDCR, so **you don't need a computer or any additional flashing tools to install it**.
+You can [install SDCR over USB](install/) from Chrome, even if your firmware doesn't support FiiO applets. If you're running FiiO's firmware, you can also use my Custom Firmware Installer applet without a computer.
 
 > **SDCR is still in testing.** I vibecoded this project, and it can write to some rather sensitive parts of your Disc, including Recovery and the bootloader. Installing the recovery itself should be safe, but a wrong modification to the SPL can render your device unbootable (normally, only if something goes wrong). If you wish to install the custom SPL, please have the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) downloaded, verified and extracted on a computer nearby.
 
 This is the first public release. I've tested it extensively on my own Disc, but I haven't been able to test every NAND variant. If you're up for trying it, I'd really appreciate it if you could [report any issues on GitHub](https://github.com/linuxct/snowsky-disc-custom-recovery/issues). If SDCR refuses an operation on your hardware, please let me know rather than trying to bypass the check.
 
-1. Download the the latest Custom Firmware Installer from this link: [disc-custom-firmware-installer.zip](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/latest/download/disc-custom-firmware-installer.zip)
+### Install over USB {#usb-install}
+
+1. Charge the Disc and [open the USB installer](install/) in Chrome. Follow the instructions to enter Mask ROM.
+2. Choose **SDCR only** to keep your bootloader, or **SDCR with custom SPL** to open Recovery by holding **PLAY** at power-on. Your browser applies the patch to the verified original SPL. Neither option replaces MainOS.
+3. Click **Install via USB** and select the Disc. Installation starts immediately. Keep it connected until verification finishes and the Disc restarts.
+
+Use **Download stock backup** to keep a copy of any original files the installer recognized. Unlike the applet, the browser can't write to the SD card. Extract the ZIP to the card's root if you want to restore those files later.
+
+### Install from FiiO MainOS {#applet-install}
+
+1. Download the latest Custom Firmware Installer: [disc-custom-firmware-installer.zip](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/latest/download/disc-custom-firmware-installer.zip)
 2. Extract its contents to the root of your SD card, replacing the previous version of the applet if you have it installed.
 3. Make sure your Disc has over 40% battery or is connected to USB power.
 4. Open "**Disc CFW Installer**" from FiiO's operating system.
@@ -73,7 +83,7 @@ That's it! You now have a custom recovery installed, without having modified Mai
 
 > **Before modifying the SPL**, have a computer nearby with the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) already downloaded, verified and extracted, in case you need it.
 
-If you want to be able to access recovery regardless of whether your installed firmware supports FiiO applets, or even boots at all:
+If you chose **SDCR with custom SPL** in the [USB installer](install/), the patch is already installed. Otherwise, to add the shortcut from SDCR itself:
 
 1. Boot into SDCR.
 2. Select **Install Custom SPL**.

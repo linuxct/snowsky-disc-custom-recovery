@@ -121,6 +121,8 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
   pointer-events: none;
 }
 .version::after { position: absolute; top: calc(50% - .25rem); right: 1.15rem; }
+.version:has(option:only-child)::after { content: none; }
+.version select:has(option:only-child) { opacity: 1; padding-right: 1rem; }
 .help summary::after { margin-right: .4rem; }
 .help[open] summary::after, .version:has(select:open)::after { transform: translateY(2px) rotate(225deg); }
 .restore fieldset { border: 0; padding: 0; margin: 1.6rem 0 0; min-width: 0; }
@@ -134,7 +136,8 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 }
 .restore fieldset label:has(:checked) { border-color: currentColor; box-shadow: inset 0 0 0 .5px; }
 .restore small { display: block; font-size: .925rem; font-weight: 500; color: var(--muted); }
-.restore #mainos:checked + span small { color: var(--warning); }
+.restore #mainos:checked + span small,
+.restore:has(#spl:enabled:checked) #rescue-status { color: var(--warning); }
 .restore input { flex: none; margin: 0; width: 1.14rem; height: 1.14rem; accent-color: var(--heading-color); }
 .restore :is(button, input, select):enabled, .restore fieldset:enabled label { cursor: pointer; }
 .restore fieldset:enabled label:hover, .version select:enabled:hover { background-color: var(--hover); }
@@ -157,6 +160,7 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 #rescue-status.danger { color: var(--warning); }
 #rescue-report { margin: 0; white-space: pre-line; font-variant-numeric: tabular-nums; }
 #rescue-report:not(:empty) { margin-top: 1rem; border-top: 1px solid var(--rule); padding-top: 1rem; }
+#stock-backup:not([hidden]) { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: underline; }
 #disc-rescue[data-loading] .version select { color: transparent; background: var(--hover); border-color: transparent; }
 #disc-rescue[data-loading] .version::after { content: none; }
 @media (scripting: none) {

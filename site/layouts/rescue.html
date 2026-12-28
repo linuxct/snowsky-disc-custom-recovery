@@ -1,6 +1,8 @@
 {{ define "main" }}
-{{- $build := getenv "HUGO_RESCUE_ID" -}}
-<div id="disc-rescue"{{ if $build }} data-loading{{ end }}>
+{{- $operation := .Params.operation -}}
+{{- $install := eq $operation "install" -}}
+{{- $build := getenv (cond $install "HUGO_INSTALL_ID" "HUGO_RESCUE_ID") -}}
+<div id="disc-rescue" data-operation="{{ $operation }}"{{ if $build }} data-loading{{ end }}>
   <h1>{{ .Title }}</h1>
   <div class="connection">
     <section class="setup" aria-labelledby="connect-title">
@@ -22,32 +24,42 @@
     </details>
   </div>
   <section class="restore" aria-label="WebUSB flasher">
-    <label for="firmware">Stock firmware</label>
+    <label for="firmware">{{ if $install }}SDCR version{{ else }}Stock firmware{{ end }}</label>
     <div class="version">
       <select id="firmware" disabled autocomplete="off"><option>Loading versions…</option></select>
     </div>
     <fieldset id="scope" disabled>
-      <legend>What to restore</legend>
+      <legend>{{ if $install }}What to install{{ else }}What to restore{{ end }}</legend>
       <label>
         <input type="radio" name="scope" id="recovery" autocomplete="off" checked>
+        {{ if $install }}
+        <span>SDCR only<small>Keep the current bootloader. Open Recovery from MainOS.</small></span>
+        {{ else }}
         <span>SPL and Recovery<small>Keep your current MainOS.</small></span>
+        {{ end }}
       </label>
       <label>
+        {{ if $install }}
+        <input type="radio" name="scope" id="spl" autocomplete="off">
+        <span>SDCR with custom SPL<small>Hold PLAY at power-on to open Recovery, even if MainOS won’t start.</small></span>
+        {{ else }}
         <input type="radio" name="scope" id="mainos" autocomplete="off">
         <span>SPL, Recovery and MainOS<small>Replace MainOS without a backup.</small></span>
+        {{ end }}
       </label>
     </fieldset>
-    <div class="download">Download size <output id="rescue-size" for="firmware recovery mainos">—</output></div>
-    <button id="rescue-action" type="button" aria-describedby="rescue-status" disabled>Restore via USB</button>
+    <div class="download">Download size <output id="rescue-size" for="firmware recovery {{ if $install }}spl{{ else }}mainos{{ end }}">—</output></div>
+    <button id="rescue-action" type="button" aria-describedby="rescue-status" disabled>{{ if $install }}Install{{ else }}Restore{{ end }} via USB</button>
     <div class="feedback">
-      <progress id="rescue-progress" aria-label="Restore progress" hidden></progress>
-      <p id="rescue-status" role="status">{{ if $build }}Loading firmware…{{ else }}Rescue files unavailable in this preview.{{ end }}</p>
+      <progress id="rescue-progress" aria-label="{{ if $install }}Installation{{ else }}Restore{{ end }} progress" hidden></progress>
+      <p id="rescue-status" role="status">{{ if $build }}Loading firmware…{{ else }}USB files unavailable in this preview.{{ end }}</p>
+      {{ if $install }}<a id="stock-backup" download hidden>Download stock backup</a>{{ end }}
       <p id="rescue-report"></p>
     </div>
-    <noscript>Enable JavaScript in Chrome or use the offline rescue kit.</noscript>
+    <noscript>Enable JavaScript in Chrome or use the {{ if $install }}CFW Installer applet{{ else }}offline rescue kit{{ end }}.</noscript>
   </section>
 </div>
 {{- if $build }}
-<script type="module" src="{{ printf "rescue/%s/app.mjs" $build | relURL }}"></script>
+<script type="module" src="{{ printf "%s/%s/app.mjs" $operation $build | relURL }}"></script>
 {{- end }}
 {{ end }}
