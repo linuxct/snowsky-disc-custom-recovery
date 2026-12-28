@@ -56,6 +56,11 @@ jobs:
           node --test tests/*.test.mjs
           python3 tests/test_web_install.py
           python3 tests/test_web_releases.py
+          # Both pinned Makefiles fetch SHA-256 checked inputs from raw.githubusercontent.com.
+          # Retry transient HTTP 5xx responses, never a failed integrity check.
+          export CURL_HOME="$RUNNER_TEMP/pages-curl"
+          mkdir -p "$CURL_HOME"
+          printf 'retry = 4\n' > "$CURL_HOME/.curlrc"
           GITHUB_SHA="$ENGINE_SHA" make -j"$(nproc)" CROSS=mips-linux-gnu- rescue-web
           SPL_STOCK="$PWD/.build/web-stock-boot.bin" make CROSS=mips-linux-gnu- rescue-test
           cd .build
