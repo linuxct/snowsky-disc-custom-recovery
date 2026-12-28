@@ -2,7 +2,6 @@
 """Seal the latest published SDCR pair and its matching stock identities for WebUSB."""
 from base64 import b64encode
 from hashlib import file_digest, sha256
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -91,8 +90,10 @@ def stock_profile(directory, info, hashes, kernel_size):
                 not {f'FiiO {recovery}', f'FiiO {info["FIRMWARE_TAG"]}, {recovery}'}.intersection(sources) or
                 f'OTA SHA-256: {info["OTA_SHA256"]}' not in sources):
             raise ValueError('Rescue kit does not match SDCR revision and OTA')
+        if kit.getinfo('stock-boot.bin').file_size != factory.MTD0_SIZE:
+            raise ValueError('Unexpected factory SPL size')
+        (directory / 'stock-boot.bin').write_bytes(kit.read('stock-boot.bin'))
         for name, length, digest in (('spl/nand_profiles.h', PROFILES.stat().st_size, info['NAND_PROFILES_SHA256']),
-                                     ('stock-boot.bin', factory.MTD0_SIZE, factory.STOCK_SHA),
                                      (STOCK_KERNEL, kernel_size, hashes[STOCK_KERNEL])):
             with kit.open(name) as src:
                 if kit.getinfo(name).file_size != length or file_digest(src, 'sha256').hexdigest() != digest:
@@ -106,10 +107,10 @@ def stock_profile(directory, info, hashes, kernel_size):
             'recoveryKernel': {'size': kernel_size, 'sha256': hashes[STOCK_KERNEL]}}
 
 
-def stage(release, revision, dest, publish):
+def stage(release, revision, dest, publish, stock_boot):
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('Invalid SDCR tag commit')
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=stock_boot.parent) as tmp:
         directory = Path(tmp)
         hashes = assets(release, directory)
         lines = (directory / INFO).read_text().splitlines()
@@ -128,14 +129,16 @@ def stage(release, revision, dest, publish):
                 info['SELECTOR_SHA256'] != hashes[PATCH] or info['SELECTOR_OFFSET'] != f'{factory.START:#x}' or
                 info['SELECTOR_SIZE'] != str(len(selector)) or selector != factory.SELECTOR.read_bytes()):
             raise ValueError('SDCR selector or SPL identity mismatch')
-        # Prove both factory identities and CRCs in memory. Publish only the selector.
-        factory.patch(factory.read_stock(Path(os.environ['SPL_STOCK'])), selector)
         kernel = (directory / KERNEL).read_bytes()
         stock = stock_profile(directory, info, hashes, len(kernel))
+        # The factory SPL in this release must still produce the reviewed candidate.
+        boot = directory / 'stock-boot.bin'
+        factory.patch(factory.read_stock(boot), selector)
         root = (directory / ROOTFS).read_bytes()
         if info['SDCR_KERNEL_SHA256'] != hashes[KERNEL]:
             raise ValueError('SDCR kernel identity mismatch')
         rescue.check_pair('SDCR', kernel, root, LIMITS[ROOTFS], hashes[KERNEL], hashes[ROOTFS])
+        boot.replace(stock_boot)
 
     images = {'recovery': publish(root, dest / 'data'), 'recoveryKernel': publish(kernel, dest / 'data')}
     version = {'tag': release['tag_name'], 'firmware': firmware, 'recovery': recovery, 'images': images}

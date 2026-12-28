@@ -1,0 +1,61 @@
+name: Refresh SDCR website
+
+on:
+  release:
+    types: [published, released]
+  # The archive is a different repository. Check it without a cross-repo write token.
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-release-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'linuxct/snowsky-disc-custom-recovery' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: web_releases.py
+          sparse-checkout-cone-mode: false
+      - id: compare
+        name: Compare release assets with the last successful deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 web_releases.py
+          code=$(curl -sS -o deployed-id.txt -w '%{http_code}' --max-time 30 \
+            'https://linuxct.github.io/snowsky-disc-custom-recovery/web-release-id.txt')
+          case $code in
+            200) if cmp -s .build/web-release-id.txt deployed-id.txt; then
+                   echo 'The live site already serves this release set.'
+                   exit 0
+                 fi ;;
+            404) echo 'No release set has been published yet.' ;;
+            *) echo "Failed to check Pages: HTTP $code"; exit 1 ;;
+          esac
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+  refresh:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Run the verified build on the website branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref gh-pages

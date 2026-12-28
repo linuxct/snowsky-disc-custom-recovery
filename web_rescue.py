@@ -4,7 +4,6 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +12,7 @@ import tempfile
 import ota
 import pack_rescue
 import web_install
+import web_releases
 from rescue import rescue
 from spl import factory
 
@@ -92,6 +92,12 @@ def bundle(src, dest, revision, versions, profiles):
     build_id = sha256(catalog).hexdigest()
     engine = dest / build_id
     engine.mkdir()
+    # Do not expose an asset listing even on a simple local HTTP server.
+    for folder in (engine, dest / 'data'):
+        (folder / 'index.html').write_text(
+            '<!doctype html><meta name="robots" content="noindex">'
+            '<meta http-equiv="refresh" content="0;url=../"><title>SDCR</title>'
+            '<a href="../">Return to SDCR</a>\\n')
     (engine / 'catalog.json').write_bytes(catalog)
     for module in modules:
         shutil.copyfile(module, engine / module.name)
@@ -100,13 +106,15 @@ def bundle(src, dest, revision, versions, profiles):
 
 
 def build(discfw, releases, revision):
-    stable = sorted((r for r in releases if not r['draft'] and not r['prerelease'] and
-                     re.fullmatch(r'\d+\.\d{2}', r['tag_name'])),
-                    key=lambda r: int(r['tag_name'].replace('.', '')), reverse=True)[:2]
-    if not stable:
-        raise ValueError('No stable DISC firmware')
+    stable = web_releases.firmware_releases(releases)
     ota.METADATA.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ota.BUILD) as tmp:
+        install = Path(tmp) / 'install'
+        (install / 'data').mkdir(parents=True)
+        boot = ota.BUILD / 'web-stock-boot.bin'
+        version, profile = web_install.stage(json.loads((ota.BUILD / 'web-sdcr.json').read_bytes()),
+                                             (ota.BUILD / 'web-sdcr.sha').read_text().strip(), install, publish, boot)
+        os.environ['SPL_STOCK'] = str(boot.resolve())
         dest = Path(tmp) / 'rescue'
         (dest / 'data').mkdir(parents=True)
         # Last OTA staged is also the one bundled with the offline launchers.
@@ -114,10 +122,6 @@ def build(discfw, releases, revision):
         pack_rescue.package(discfw)
         for path in (pack_rescue.OUTPUT, pack_rescue.OUTPUT.with_suffix('.zip.sha256')):
             shutil.copyfile(path, dest / path.name)
-        install = Path(tmp) / 'install'
-        (install / 'data').mkdir(parents=True)
-        version, profile = web_install.stage(json.loads((ota.BUILD / 'web-sdcr.json').read_bytes()),
-                                             (ota.BUILD / 'web-sdcr.sha').read_text().strip(), install, publish)
         src = build_flasher(Path(tmp), revision)
         versions.reverse()
         rescue_id = bundle(src, dest, revision, versions, [v['images'] for v in versions])

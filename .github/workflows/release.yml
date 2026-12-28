@@ -53,8 +53,10 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install pycryptodome==3.23.0 fonttools==4.69.1 pyusb==1.3.1 unicorn==2.1.4 CairoSVG==2.8.2
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: Check SDCR web installer release validation
-        run: python3 tests/test_web_install.py
+      - name: Check SDCR web installer release validation and refresh detection
+        run: |
+          python3 tests/test_web_install.py
+          python3 tests/test_web_releases.py
 
       - name: Install verified Ingenic MIPS toolchain
         working-directory: ${{ runner.temp }}
@@ -173,7 +175,7 @@ jobs:
           fi
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)" = "$GITHUB_SHA"
           cat > notes.md <<'NOTES'
-          **Recovery**: Use the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) and choose **Install SDCR**. `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
+          **Recovery**: [Install SDCR over USB](https://linuxct.github.io/snowsky-disc-custom-recovery/install/) or choose **Install SDCR** in the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet). `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
 
           **Emergency rescue**: Open the [WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/) or verify `sdcr-rescue.zip` against `sdcr-rescue.zip.sha256` and use the [offline instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue). Rescue restores the factory SPL and Recovery by default. Replacing MainOS is optional. Not for NAND `e5b2`.
 
@@ -187,3 +189,16 @@ jobs:
             --title "SDCR $tag (based on Recovery v$recovery, OTA $ota)" --notes-file notes.md \
             recovery-rootfs.squashfs recovery-kernel.bin stock-recovery-kernel.bin custom-spl-patch.bin \
             sdcr-rescue.zip sdcr-rescue.zip.sha256 build-info.txt SHA256SUMS
+
+  refresh-website:
+    # Releases created with GITHUB_TOKEN don't emit a second Actions run.
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Rebuild the website with the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref gh-pages

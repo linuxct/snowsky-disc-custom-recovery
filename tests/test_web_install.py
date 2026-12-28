@@ -3,7 +3,6 @@
 from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
-import os
 from pathlib import Path
 import struct
 import sys
@@ -52,9 +51,7 @@ class Release(unittest.TestCase):
         self.enterContext(patch.object(factory, 'SELECTOR', work / web.PATCH))
         factory.SELECTOR.write_bytes(self.selector)
         boot = bytes(factory.MTD0_SIZE)
-        path = work / 'stock.bin'
-        path.write_bytes(boot)
-        self.enterContext(patch.dict(os.environ, SPL_STOCK=str(path)))
+        self.boot = work / 'stock.bin'
         candidate = bytearray(boot)
         candidate[factory.START:factory.END] = self.selector
         candidate[factory.CODE_CRC] = factory.crc7(candidate[factory.BODY])
@@ -108,11 +105,13 @@ class Release(unittest.TestCase):
 
     def reject(self, release, revision=REVISION):
         with self.assertRaises(ValueError):
-            web.stage(release, revision, self.dest, self.publish)
+            web.stage(release, revision, self.dest, self.publish, self.boot)
         self.publish.assert_not_called()
+        self.assertFalse(self.boot.exists())
 
     def test_only_the_custom_pair_is_published(self):
-        version, profile = web.stage(self.release(), REVISION, self.dest, self.publish)
+        version, profile = web.stage(self.release(), REVISION, self.dest, self.publish, self.boot)
+        self.assertEqual(self.boot.read_bytes(), self.kit['stock-boot.bin'])
         images = {'recovery': sentinel.root, 'recoveryKernel': sentinel.kernel}
         self.assertEqual(version, dict(tag=TAG, firmware='2.73', recovery=18, images=images))
         stock = {'recovery': dict(size=len(self.original), sha256=digest(self.original)),
