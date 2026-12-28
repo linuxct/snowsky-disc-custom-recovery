@@ -23,6 +23,7 @@
   --warning-bg: #fff5eb;
   --inline-bg: #e9f6f1;
   --inline-border: #b7d8ca;
+  --yellow: #ffc04b;
   --button: var(--heading-color);
   --button-text: var(--background-color);
   --wordmark: grayscale(1) invert(1) contrast(1.2);
@@ -44,7 +45,7 @@
     --warning-bg: #1b1917;
     --inline-bg: #0a251f;
     --inline-border: #185a49;
-    --button: #ffc04b;
+    --button: var(--yellow);
     --wordmark: none;
   }
 }
@@ -105,8 +106,8 @@ h1 {
 .actions a { gap: .55rem; font-weight: 800; color: var(--heading-color); }
 .actions a:first-child {
   border-radius: 3em;
-  color: var(--button-text);
-  background: var(--button);
+  color: #050912;
+  background: var(--yellow);
   padding: .8rem 1.4rem;
 }
 .actions a:first-child:hover { text-decoration: none; opacity: .88; }
