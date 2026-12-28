@@ -114,7 +114,6 @@ h1 {
 
 /* The center label plays the native 360 × 360 menu capture. */
 .record {
-  position: relative;
   width: 92%;
   max-width: 26rem;
   aspect-ratio: 1;
@@ -131,32 +130,12 @@ h1 {
     inset 0 0 0 6px #b1f6ef30, 0 0 6rem #20cc9e1a, 0 1rem 2rem #0008;
 }
 .record video {
+  pointer-events: none;
   width: 76%;
   height: auto;
   border-radius: 50%;
   box-shadow: 0 0 0 1px #526275, 0 0 0 8px #090e16, 0 0 0 9px #72899366;
 }
-
-.record button {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  cursor: pointer;
-}
-.record button:focus-visible { outline: 3px solid var(--action); outline-offset: 5px; }
-.record button svg {
-  position: absolute;
-  width: 6%;
-  height: 6%;
-  left: 47%;
-  bottom: 3.4%;
-  stroke: none;
-  fill: #fff;
-}
-.record .playing .play, .record button:not(.playing) .pause { display: none; }
 
 .guide {
   display: grid;
