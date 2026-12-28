@@ -2,23 +2,49 @@
 // Check exactly the modules and chunks about to be published, without USB.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
+import {basename, join, resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 
 const dir = resolve(process.argv[2]), id = process.argv[3];
 const module = name => import(pathToFileURL(join(dir, id, name)));
-const {createFlasher, createStockRescue} = await module('index.mjs');
+const {createFlasher, createStockRescue, createRecoveryInstall} = await module('index.mjs');
 const {catalog} = await module('catalog.mjs');
-globalThis.location = new URL('https://localhost/repo/rescue/');
+const operation = basename(dir);
+globalThis.location = new URL(`https://localhost/repo/${operation}/`);
 globalThis.fetch = async url => {
     const {origin, pathname} = new URL(url);
     assert.equal(origin, location.origin);
-    assert.ok(pathname === `/repo/rescue/${id}/catalog.json` || /^\/repo\/rescue\/data\/[a-f0-9]{64}\.bin$/.test(pathname));
-    return new Response(await readFile(join(dir, pathname.slice('/repo/rescue/'.length))));
+    assert.ok(pathname.startsWith(location.pathname));
+    const file = pathname.slice(location.pathname.length);
+    assert.ok(file === `${id}/catalog.json` || /^data\/[a-f0-9]{64}\.bin$/.test(file));
+    return new Response(await readFile(join(dir, file)));
 };
-const versions = await catalog(new URL(`${id}/app.mjs`, location));
+const url = new URL(`${id}/app.mjs`, location);
+const versions = await catalog(url, operation);
+await assert.rejects(catalog(url, operation === 'install' ? 'rescue' : 'install'), /Incompatible/);
 for (const {images, tag} of versions) {
     assert.throws(() => createFlasher({images}), /only/);
+    if (operation === 'install') {
+        assert.throws(() => createStockRescue({images, includeMainOS: true}), /no stock/);
+        for (const includeSPL of [false, true]) {
+            const job = createRecoveryInstall({images, includeSPL});
+            const targets = ['recovery', 'recoveryKernel'];
+            if (includeSPL) targets.push('spl');
+            assert.deepEqual(job.targets, targets);
+            assert.equal(job.downloadBytes, images.recovery.size + images.recoveryKernel.size);
+            await job.verifyFiles();
+            await assert.rejects(job.flash(), /backup destination/);
+            for (const key of ['recovery', 'recoveryKernel']) {
+                const altered = structuredClone(images);
+                altered[key].sha256 = 'f'.repeat(64);
+                assert.throws(() => createRecoveryInstall({images: altered, includeSPL}), /mixed/);
+            }
+            assert.throws(() => createRecoveryInstall({images: {...images, mainos: images.recovery}, includeSPL}), /Unexpected/);
+        }
+        console.log(`Verified both installation scopes for SDCR ${tag}`);
+        continue;
+    }
+    assert.throws(() => createRecoveryInstall({images, includeSPL: true}), /no Recovery/);
     const repair = createStockRescue({images, includeMainOS: false});
     const full = createStockRescue({images, includeMainOS: true});
     assert.deepEqual(repair.targets, ['recovery', 'recoveryKernel', 'spl']);

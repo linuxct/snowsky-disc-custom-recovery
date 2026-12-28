@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Publish the two newest stable DISC OTAs and the current offline kit for Pages."""
+"""Publish isolated WebUSB builds for stock rescue and SDCR installation."""
 from hashlib import sha256
 import json
 import os
@@ -12,10 +12,10 @@ import tempfile
 
 import ota
 import pack_rescue
+import web_install
 from rescue import rescue
 from spl import factory
 
-OUTPUT = ota.BUILD / 'rescue-web'
 CHUNK = 8 << 20
 MODULES = Path('rescue/web')
 
@@ -46,8 +46,7 @@ def firmware(release, latest, discfw, dest):
         if len(chips) != 20 or profiles - chips != {0xe5b2}:
             raise ValueError('Unreviewed factory NAND profiles')
         if latest:
-            for name in ('sources.txt', 'LICENSE', 'diskOS-LICENSE', 'discfw-LICENSE'):
-                shutil.copyfile(root / name, dest / name)
+            shutil.copyfile(root / 'sources.txt', dest / 'sources.txt')
         info = ota.verified_inputs()
         images = {'spl': kit.boot, 'recoveryKernel': kit.kernel, 'recovery': kit.rootfs,
                   'mainKernel': kit.main_kernel, 'mainos': kit.main_rootfs}
@@ -55,12 +54,11 @@ def firmware(release, latest, discfw, dest):
                 'images': {key: publish(data, dest / 'data') for key, data in images.items()}}
 
 
-def build_flasher(root, revision, versions, dest):
+def build_flasher(root, revision):
     src = root / 'flasher'
     src.mkdir()
     subprocess.run(['tar', '-xzf', ota.BUILD / f'x2000-{revision}.tar.gz', '--strip-components=1',
                     '-C', src], check=True)
-    (src / 'profiles.json').write_text(json.dumps([v['images'] for v in versions]))
     # Exercise the actual linked RAM programs with the same compiler, factory
     # boot identity and selector as this release. No firmware enters the JS.
     env = dict(os.environ, SPL_SELECTOR=str(factory.SELECTOR.resolve()))
@@ -68,11 +66,37 @@ def build_flasher(root, revision, versions, dest):
         env['SPL_STOCK'] = str(Path(os.environ['SPL_STOCK']).resolve())
     subprocess.run(['make', '-s', '-C', 'device', 'test'], cwd=src, env=env, check=True)
     subprocess.run(['npm', 'ci', '--ignore-scripts', '--no-fund', '--no-audit'], cwd=src, check=True)
-    subprocess.run(['node', 'build.mjs', '--factory', 'profiles.json'], cwd=src, check=True)
-    shutil.copyfile(src / 'dist/noble-LICENSE', dest / 'noble-LICENSE')
+    subprocess.run(['node', '--test', '--test-name-pattern', 'host patches|corrupted patch|custom SPL write',
+                    'test/session.test.mjs'], cwd=src, env=env, check=True)
+    return src
+
+
+def bundle(src, dest, revision, versions, profiles):
+    operation = dest.name
+    install = operation == 'install'
+    (src / 'profiles.json').write_text(json.dumps(profiles))
+    subprocess.run(['node', 'build.mjs', '--recovery' if install else '--factory', 'profiles.json'],
+                   cwd=src, check=True)
+    for name in ('LICENSE', 'noble-LICENSE', 'diskOS-LICENSE', 'discfw-LICENSE'):
+        shutil.copyfile(src / 'dist' / name, dest / name)
     with (dest / 'sources.txt').open('a') as sources:
-        sources.write(f'WebUSB: https://github.com/linuxct/ingenic-x2000-web-flasher/tree/{revision}\\n')
-    return src / 'dist/index.mjs'
+        sources.write(f'WebUSB: https://github.com/linuxct/ingenic-x2000-web-flasher/tree/{revision}\n')
+        if install:
+            sources.write(f'SDCR: {web_install.REPO}/releases/tag/{versions[0]["tag"]}\n')
+    modules = [MODULES / 'app.mjs', MODULES / 'catalog.mjs', src / 'dist/index.mjs']
+    if install:
+        modules.append(MODULES / 'backup.mjs')
+    catalog = json.dumps({'protocol': 6, 'operation': operation, 'flasher': revision, 'versions': versions,
+                          'modules': {p.name: ota.digest(p) for p in modules}},
+                         sort_keys=True, separators=(',', ':')).encode()
+    build_id = sha256(catalog).hexdigest()
+    engine = dest / build_id
+    engine.mkdir()
+    (engine / 'catalog.json').write_bytes(catalog)
+    for module in modules:
+        shutil.copyfile(module, engine / module.name)
+    subprocess.run(['node', 'tests/check_web.mjs', dest, build_id], check=True)
+    return build_id
 
 
 def build(discfw, releases, revision):
@@ -90,23 +114,22 @@ def build(discfw, releases, revision):
         pack_rescue.package(discfw)
         for path in (pack_rescue.OUTPUT, pack_rescue.OUTPUT.with_suffix('.zip.sha256')):
             shutil.copyfile(path, dest / path.name)
-        flasher = build_flasher(Path(tmp), revision, versions, dest)
-        modules = [MODULES / 'app.mjs', MODULES / 'catalog.mjs', flasher]
-        catalog = json.dumps({'protocol': 5, 'flasher': revision, 'versions': versions[::-1],
-                              'modules': {p.name: ota.digest(p) for p in modules}},
-                             sort_keys=True, separators=(',', ':')).encode()
-        build_id = sha256(catalog).hexdigest()
-        engine = dest / build_id
-        engine.mkdir()
-        (engine / 'catalog.json').write_bytes(catalog)
-        for module in modules:
-            shutil.copyfile(module, engine / module.name)
-        subprocess.run(['node', 'tests/check_web.mjs', dest, build_id], check=True)
-        if OUTPUT.exists():
-            shutil.rmtree(OUTPUT)
-        dest.replace(OUTPUT)
-        (ota.BUILD / 'rescue-web-id').write_text(build_id + '\n')
-        print(f'WebUSB build {build_id} for {", ".join(r["tag_name"] for r in stable)}')
+        install = Path(tmp) / 'install'
+        (install / 'data').mkdir(parents=True)
+        version, profile = web_install.stage(json.loads((ota.BUILD / 'web-sdcr.json').read_bytes()),
+                                             (ota.BUILD / 'web-sdcr.sha').read_text().strip(), install, publish)
+        src = build_flasher(Path(tmp), revision)
+        versions.reverse()
+        rescue_id = bundle(src, dest, revision, versions, [v['images'] for v in versions])
+        install_id = bundle(src, install, revision, [version], [profile])
+        # Do not publish either page if any of the four plans failed to verify.
+        for directory, build_id in ((dest, rescue_id), (install, install_id)):
+            output = ota.BUILD / f'{directory.name}-web'
+            if output.exists():
+                shutil.rmtree(output)
+            directory.replace(output)
+            (ota.BUILD / f'{directory.name}-web-id').write_text(build_id + '\n')
+            print(f'WebUSB {directory.name} build {build_id}')
 
 
 if __name__ == '__main__':

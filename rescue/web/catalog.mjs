@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The page selects the release set by its digest. The flasher independently
-// binds both allowed plans to the exact OTA sizes and hashes at build time.
-export async function catalog(moduleURL) {
+// Both the content-addressed catalog and the compiled USB module must
+// authorize the operation named by the page. A URL cannot select a writer.
+export async function catalog(moduleURL, operation) {
     const id = new URL('.', moduleURL).pathname.split('/').at(-2);
-    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Unknown rescue build');
+    if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('Unknown WebUSB build');
     const response = await fetch(new URL('./catalog.json', moduleURL), {
         mode: 'same-origin', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000),
     });
@@ -24,12 +24,15 @@ export async function catalog(moduleURL) {
     const bytes = buffer.subarray(0, used);
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     if (Array.from(hash, b => b.toString(16).padStart(2, '0')).join('') !== id) throw new Error('Catalog SHA-256 mismatch');
-    const {protocol, versions} = JSON.parse(new TextDecoder().decode(bytes));
-    if (protocol !== 5 || !Array.isArray(versions) || !versions.length || versions.length > 2)
+    const {protocol, operation: purpose, versions} = JSON.parse(new TextDecoder().decode(bytes));
+    if (protocol !== 6 || !['install', 'rescue'].includes(operation) || purpose !== operation ||
+        !Array.isArray(versions) || !versions.length || versions.length > 2)
         throw new Error('Incompatible firmware catalog');
     const base = new URL('../data/', moduleURL).href;
-    for (const {tag, recovery, images} of versions) {
-        if (!/^\d+\.\d{2}$/.test(tag) || !Number.isSafeInteger(recovery) || recovery < 1)
+    for (const {tag, firmware, recovery, images} of versions) {
+        const valid = operation === 'install' ? /^v\d+\.\d+\.\d+$/.test(tag) && /^\d+\.\d{2}$/.test(firmware) :
+            /^\d+\.\d{2}$/.test(tag);
+        if (!valid || !Number.isSafeInteger(recovery) || recovery < 1)
             throw new Error('Unrecognized DISC version');
         for (const entry of Object.values(images)) entry.base = base;
     }
