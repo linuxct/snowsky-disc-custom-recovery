@@ -1,6 +1,11 @@
 <link rel="canonical" href="{{ .Permalink }}">
+{{ if eq .Layout "rescue" }}<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">{{ end }}
 <meta name="theme-color" content="#050912">
 <link rel="preload" href="{{ "fonts/nunito.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
-{{ with resources.Get "site.css" | minify | fingerprint }}
+{{ $styles := resources.Get "site.css" }}
+{{ if eq .Layout "rescue" }}
+  {{ $styles = slice $styles (resources.Get "rescue.css") | resources.Concat "flasher.css" }}
+{{ end }}
+{{ with $styles | minify | fingerprint }}
 <link rel="stylesheet" href="{{ .RelPermalink }}" integrity="{{ .Data.Integrity }}">
 {{ end }}

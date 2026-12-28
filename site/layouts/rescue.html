@@ -1,0 +1,52 @@
+{{ define "main" }}
+{{- $build := getenv "HUGO_RESCUE_ID" -}}
+<div id="disc-rescue"{{ if $build }} data-loading{{ end }}>
+  <h1>{{ .Title }}</h1>
+  <div class="connection">
+    <section class="setup" aria-labelledby="connect-title">
+      <img src="{{ "mask-rom.svg" | relURL }}" width="400" height="284" alt="VOL− is the lower end of the rocker on the right side of the Disc.">
+      <div>
+        <h2 id="connect-title">Enter Mask ROM</h2>
+        <ol>
+          <li>Power off your Snowsky Disc.</li>
+          <li>Hold <strong>VOL−</strong> and plug in a USB data cable.</li>
+          <li>Release <strong>VOL−</strong>. The screen stays blank.</li>
+        </ol>
+      </div>
+    </section>
+    <details class="help">
+      <summary>Disc not listed?</summary>
+      <p>If Chrome says “No compatible devices found”, unplug the Disc and power it off completely. Hold <strong>VOL−</strong> while reconnecting it, then release the button. Connect only one Disc.</p>
+      <p>On Windows, use <a href="https://zadig.akeo.ie/" target="_blank" rel="noopener">Zadig</a> to install WinUSB for the Mask ROM device <strong>A108:EAEF</strong> only.</p>
+    </details>
+  </div>
+  <section class="restore" aria-label="WebUSB flasher">
+    <label for="firmware">Stock firmware</label>
+    <div class="version">
+      <select id="firmware" disabled autocomplete="off"><option>Loading versions…</option></select>
+    </div>
+    <fieldset id="scope" disabled>
+      <legend>What to restore</legend>
+      <label>
+        <input type="radio" name="scope" id="recovery" autocomplete="off" checked>
+        <span>SPL and Recovery<small>Keep your current MainOS.</small></span>
+      </label>
+      <label>
+        <input type="radio" name="scope" id="mainos" autocomplete="off">
+        <span>SPL, Recovery and MainOS<small>Replace MainOS without a backup.</small></span>
+      </label>
+    </fieldset>
+    <div class="download">Download size <output id="rescue-size" for="firmware recovery mainos">—</output></div>
+    <button id="rescue-action" type="button" aria-describedby="rescue-status" disabled>Restore via USB</button>
+    <div class="feedback">
+      <progress id="rescue-progress" aria-label="Restore progress" hidden></progress>
+      <p id="rescue-status" role="status">{{ if $build }}Loading firmware…{{ else }}Rescue files unavailable in this preview.{{ end }}</p>
+      <p id="rescue-report"></p>
+    </div>
+    <noscript>Enable JavaScript in Chrome or use the offline rescue kit.</noscript>
+  </section>
+</div>
+{{- if $build }}
+<script type="module" src="{{ printf "rescue/%s/app.mjs" $build | relURL }}"></script>
+{{- end }}
+{{ end }}

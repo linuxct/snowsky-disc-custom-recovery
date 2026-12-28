@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 284" width="400" height="284">
+  <title>Hold the lower end of the volume rocker while connecting USB-C</title>
+  <defs>
+    <linearGradient id="aluminium" x2=".8" y2="1">
+      <stop stop-color="#f9fafa"/>
+      <stop offset=".6" stop-color="#e2e4e6"/>
+      <stop offset="1" stop-color="#c6cacf"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#e3e5e7"/>
+      <stop offset=".08" stop-color="#b1b5b9"/>
+      <stop offset=".9" stop-color="#989da3"/>
+      <stop offset="1" stop-color="#74797e"/>
+    </linearGradient>
+    <linearGradient id="glass" x1=".2" x2=".9" y2="1">
+      <stop stop-color="#37393d"/>
+      <stop offset=".47" stop-color="#191b1e"/>
+      <stop offset=".475" stop-color="#121315"/>
+      <stop offset="1" stop-color="#202225"/>
+    </linearGradient>
+    <style>
+      .ink { stroke: #202124; }
+      text { fill: #202124; }
+      @media (max-width: 230px) {
+        text { display: none; }
+        .ink { stroke-width: 4; }
+      }
+      @media (prefers-color-scheme: dark) {
+        .ink { stroke: #f2f3f5; }
+        text { fill: #f2f3f5; }
+      }
+    </style>
+  </defs>
+  <g stroke="#6e7278" stroke-linejoin="round">
+    <path d="M225 13v-2q0-2 2-2h10q2 0 2 2v2" fill="url(#edge)"/>
+    <rect x="81" y="13" width="205" height="194" rx="17" fill="url(#edge)"/>
+    <rect x="81" y="13" width="187" height="194" rx="17" fill="url(#aluminium)"/>
+    <rect x="83" y="15" width="183" height="190" rx="15" fill="none" stroke="white" stroke-opacity=".85"/>
+    <path d="M98 25v14m-7-7h14m-12-5 10 10m0-10-10 10" stroke="#95999d" stroke-width="2"/>
+    <circle cx="174.5" cy="110" r="81" fill="#111214" stroke="#f9fafa" stroke-width="2"/>
+    <g fill="none" stroke="#404247" stroke-width=".8">
+      <circle cx="174.5" cy="110" r="78"/>
+      <circle cx="174.5" cy="110" r="75"/>
+      <circle cx="174.5" cy="110" r="72"/>
+      <circle cx="174.5" cy="110" r="69"/>
+    </g>
+    <circle cx="174.5" cy="110" r="65.5" fill="url(#glass)" stroke="#4f5154"/>
+    <circle cx="277" cy="36" r="5.6" fill="url(#aluminium)"/>
+    <rect x="271.5" y="57" width="11" height="65" rx="5.5" fill="url(#aluminium)"/>
+    <path d="M271.5 90h11v26.5a5.5 5.5 0 0 1-11 0Z" fill="#ffc04b" stroke="#5d4b28"/>
+    <path d="M274 68h6m-3-3v6m-3 40h6" stroke="#303337" stroke-width="1.5"/>
+    <path d="M272 187v6h6" stroke="#505359" stroke-width="2" fill="none"/>
+    <rect x="160.5" y="205" width="28" height="3.5" rx="1.75" fill="#212326"/>
+    <path d="M169 284v-13h11v13" fill="#d5d7da"/>
+    <rect x="162.5" y="232" width="24" height="18" rx="3" fill="url(#edge)"/>
+    <rect x="156.5" y="246" width="36" height="29" rx="5" fill="url(#aluminium)"/>
+  </g>
+  <path class="ink" d="M328 110h-33l6-6m-6 6 6 6m-126.5 110v-11l-5 5m5-5 5 5" fill="none" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="337" y="116" font-family="system-ui,sans-serif" font-size="17" font-weight="700">VOL−</text>
+</svg>

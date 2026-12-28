@@ -42,13 +42,11 @@ With the help of discfw's developer, [u/oleg_antonyan](https://www.reddit.com/us
 
 ## What if all goes wrong? Emergency rescue {#rescue}
 
-If the Disc won't boot, you can restore it over USB from Chrome on a computer or an Android device with USB host support. On Windows, [set up WinUSB](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) first.
-
-{{< rescue >}}
+If the Disc won't boot, **[open the USB flasher](rescue/)** in Chrome on a computer or an Android device with USB host support. On Windows, [set up WinUSB](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) first.
 
 **Prefer offline scripts?** Download the [rescue ZIP](rescue/sdcr-rescue.zip) and [SHA-256](rescue/sdcr-rescue.zip.sha256), then follow the [Windows, macOS or Linux instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#offline-scripts).
 
-Both methods restore FiiO's SPL and Recovery (kernel and filesystem). **Also restore MainOS** replaces your installed firmware as well. Keep USB connected until verification finishes. **The Disc then reboots automatically**, even if everything already matched. Rescue leaves userdata and the boot selector alone, so a pending update can still run.
+Both methods restore FiiO's SPL and Recovery (kernel and filesystem). Only include **MainOS** if you want to replace your installed firmware as well. Keep USB connected until verification finishes. **The Disc then reboots automatically**, even if everything already matched. Rescue leaves userdata and the boot selector alone, so a pending update can still run.
 
 Rescue checks available space, skips marked bad blocks and replaces differing blocks as it finds them. It double-checks corrected reads, verifies changed images and writes the SPL last, only if needed. If flashing or verification fails, the Disc won't reboot automatically. Stop and save the error.
 
