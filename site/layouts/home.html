@@ -18,8 +18,52 @@
     </div>
   </div>
   <div class="record">
-    <img src="{{ "recovery.png" | relURL }}" width="360" height="360" alt="SDCR main menu on the Disc, with Install selected">
+    <video src="{{ "sdcr-walkthrough.mp4" | relURL }}" poster="{{ "recovery.png" | relURL }}"
+      width="360" height="360" muted loop playsinline preload="none"
+      aria-label="SDCR simulation: back up MainOS, install a firmware image and restore the backup. The restart between installation and restore is skipped."></video>
+    <button type="button" hidden aria-label="Play SDCR walkthrough">
+      <svg aria-hidden="true" viewBox="0 0 20 20">
+        <path class="play" d="M5 3l12 7-12 7z"/>
+        <path class="pause" d="M4 3h4v14H4zm8 0h4v14h-4z"/>
+      </svg>
+    </button>
   </div>
+  <script>
+    const video = document.querySelector('.record video');
+    const toggle = document.querySelector('.record button');
+    const motion = matchMedia('(prefers-reduced-motion: reduce)');
+    let requested = !motion.matches;
+    let visible = false;
+    function updatePlayback() {
+      if (requested && visible && !document.hidden) {
+        video.play().catch(error => {
+          if (error.name === 'NotAllowedError') requested = false;
+        });
+      } else {
+        video.pause();
+      }
+    }
+    function updateControl() {
+      toggle.classList.toggle('playing', !video.paused);
+      toggle.setAttribute('aria-label', video.paused ? 'Play SDCR walkthrough' : 'Pause SDCR walkthrough');
+    }
+    video.addEventListener('play', updateControl);
+    video.addEventListener('pause', updateControl);
+    toggle.addEventListener('click', () => {
+      requested = video.paused;
+      updatePlayback();
+    });
+    motion.addEventListener('change', () => {
+      requested = !motion.matches;
+      updatePlayback();
+    });
+    document.addEventListener('visibilitychange', updatePlayback);
+    new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      updatePlayback();
+    }).observe(video);
+    toggle.hidden = false;
+  </script>
 </section>
 <div class="guide">
   <aside>
