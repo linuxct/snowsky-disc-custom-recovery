@@ -111,7 +111,7 @@ h1 {
   padding: .8rem 1.4rem;
 }
 .actions a:first-child:hover { text-decoration: none; opacity: .88; }
-.actions a:last-child svg { color: var(--button); }
+.actions svg { color: var(--button); }
 
 /* The center label plays the native 360 × 360 menu capture. */
 .record {
