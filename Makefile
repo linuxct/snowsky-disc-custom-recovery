@@ -77,9 +77,17 @@ rescue-probes: $(RESCUE_USB)
 rescue-test: rescue-probes
 	$(SPL_PYTHON) tests/test_rescue.py
 
-# The Pages job supplies the pinned firmware-archive parser, not the LVGL SDK.
-rescue-web: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
-	$(OTA_PYTHON) web_rescue.py "$(SPL_REV)" .build/web-releases.json
+# The site builds the restricted stock profile of the same upstream WebUSB
+# engine used by firmware developers. Offline kits retain their own probes.
+WEB_REV := f38544c53768444867eade24c30ea8e9e2187bd9
+WEB_TAR := .build/x2000-$(WEB_REV).tar.gz
+$(WEB_TAR):
+	mkdir -p $(@D)
+	curl -fsSL --max-filesize 2097152 https://codeload.github.com/linuxct/ingenic-x2000-web-flasher/tar.gz/$(WEB_REV) -o $@
+
+rescue-web: rescue-probes $(SPL_DIR)/custom-spl-patch.bin $(WEB_TAR)
+	echo '37c9e1c16f534bf5c4a8814233461f86dd57bbd15cfa3440aae9a24471844cde  $(WEB_TAR)' | sha256sum -c -
+	$(OTA_PYTHON) web_rescue.py "$(SPL_REV)" .build/web-releases.json "$(WEB_REV)"
 
 $(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter %.S %.c,$^) -o $(@:.bin=.elf)

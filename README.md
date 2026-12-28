@@ -37,6 +37,8 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 
 If you have an unsupported DISC and are comfortable sharing it, please attach **only your original SPL backup** from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Never upload userdata. The flasher doesn't upload your backup.
 
+The rescue page uses the [Ingenic X2000 Web Flasher](https://github.com/linuxct/ingenic-x2000-web-flasher) restricted to verified stock firmware. Firmware developers can embed the same engine with their own partition selections.
+
 ### Offline scripts
 
 Download [sdcr-rescue.zip](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/sdcr-rescue.zip) and its [SHA-256](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/sdcr-rescue.zip.sha256) together. Verify the ZIP, then extract **everything**, including `.build`, to a new folder. Use Python 3.9+ and enter Mask ROM as above. The scripts use the FiiO version in `sources.txt`.

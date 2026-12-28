@@ -39,7 +39,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh api repos/linuxct/snowsky-disc-firmware-archive/releases/latest > "$RUNNER_TEMP/ota-release.json"
 
-      - name: Test WebUSB transactions without a player
+      - name: Test WebUSB catalog validation without a player
         run: node --test tests/*.test.mjs
 
       - name: Install build and emulation dependencies

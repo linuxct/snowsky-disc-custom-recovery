@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import {catalog, downloadSize, prepare} from './kit.mjs';
-import {WebRom} from './usb.mjs';
-import {Rescue} from './restore.mjs';
+import {createStockRescue, isSupported} from './index.mjs';
+import {catalog} from './catalog.mjs';
 
 const panel = document.querySelector('#disc-rescue');
 const field = id => panel.querySelector(`#${id}`);
 const firmware = field('firmware'), scope = field('scope'), mainos = field('mainos');
 const action = field('rescue-action'), size = field('rescue-size');
 const status = field('rescue-status'), meter = field('rescue-progress');
-const supported = Boolean(window.isSecureContext && navigator.usb && window.top === window);
 let versions;
 
-function progress(message, current, total) {
+function progress({message, current, total}) {
     meter.hidden = !total;
     if (total) {
         meter.max = total;
@@ -21,69 +19,56 @@ function progress(message, current, total) {
     status.textContent = message;
 }
 
-function select() {
+function selected() {
     const version = versions[firmware.selectedIndex];
-    size.textContent = `${(downloadSize(version, mainos.checked) / 1048576).toFixed(1)} MiB`;
-    firmware.disabled = scope.disabled = false;
-    action.disabled = !supported;
-    progress(supported ? 'Selecting the Disc starts the restore. Keep it connected until it reboots.' :
-        'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.');
+    return mainos.checked ? version.full : version.repair;
 }
 
-function guard(event) {
-    event.preventDefault();
-    event.returnValue = true;
+function select() {
+    size.textContent = `${(selected().downloadBytes / 1048576).toFixed(1)} MiB`;
+    firmware.disabled = scope.disabled = false;
+    action.disabled = !isSupported();
+    progress({message: action.disabled ? 'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.' :
+        'Selecting the Disc starts the restore. Keep it connected until it reboots.'});
 }
 
 async function run() {
     if (action.disabled) return;
-    const version = versions[firmware.selectedIndex], full = mainos.checked;
+    const job = selected();
     firmware.disabled = scope.disabled = action.disabled = true;
-    progress('Select the X2000 USB device.');
-    let rom, session, wake;
+    progress({message: 'Select the X2000 USB device.'});
     try {
-        // requestDevice must run in the click activation. No NAND access until
-        // every selected firmware file and probe has been verified locally.
-        rom = await WebRom.open();
-        window.addEventListener('beforeunload', guard);
-        wake = await navigator.wakeLock?.request('screen').catch(() => null);
-        progress(`Downloading and verifying FiiO ${version.tag}…`);
-        const kit = await prepare(version, full, progress, rom.signal);
-        session = new Rescue(rom, kit, progress);
-        const changed = await session.restore(summary => { field('rescue-report').textContent = summary; });
-        progress(changed ? 'Restore verified. Reboot requested.' :
-            'Everything already matched. Nothing was written. Reboot requested.');
+        const result = await job.flash({onProgress: progress, onReport: text => { field('rescue-report').textContent = text; }});
+        progress({message: result.writtenBlocks ? 'Restore verified. Reboot requested.' :
+            'Everything already matched. Nothing was written. Reboot requested.'});
     } catch (error) {
-        if (session?.verified) {
-            status.classList.add('danger');
-            progress(`Restore verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.`);
-        } else if (!rom && error.name === 'NotFoundError') {
+        if (error.cancelled) {
             select();
-            progress('No Disc selected. Nothing was written. Select the Disc to start restoring.');
-        } else {
-            status.classList.add('danger');
-            progress(`Restore stopped. ${error.message} ${session?.mayHaveWritten ? 'Restoration incomplete or uncertain. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`);
+            progress({message: 'No Disc selected. Nothing was written. Select the Disc to start restoring.'});
+            return;
         }
-    } finally {
-        window.removeEventListener('beforeunload', guard);
-        await wake?.release().catch(() => {});
-        await rom?.close();
+        status.classList.add('danger');
+        progress({message: error.verified ?
+            `Restore verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.` :
+            `Restore stopped. ${error.message} ${error.mayHaveWritten ? 'Restoration incomplete or uncertain. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`});
     }
 }
 
-action.addEventListener('click', run);
-scope.addEventListener('change', select);
-firmware.addEventListener('change', select);
 try {
-    versions = await catalog();
+    versions = (await catalog(import.meta.url)).map(({tag, recovery, images}) => ({tag, recovery,
+        repair: createStockRescue({images, includeMainOS: false}),
+        full: createStockRescue({images, includeMainOS: true})}));
     firmware.replaceChildren(...versions.map(v => new Option(`FiiO ${v.tag} · Recovery v${v.recovery}`, v.tag)));
     firmware.selectedIndex = 0;
     field('recovery').checked = true;
+    action.addEventListener('click', run);
+    scope.addEventListener('change', select);
+    firmware.addEventListener('change', select);
     select();
 } catch (error) {
     firmware.replaceChildren(new Option('Firmware unavailable'));
     status.classList.add('danger');
-    progress('Reload the page or use the offline kit.');
+    progress({message: 'Reload the page or use the offline kit.'});
     field('rescue-report').textContent = error.message;
 } finally {
     panel.removeAttribute('data-loading');
