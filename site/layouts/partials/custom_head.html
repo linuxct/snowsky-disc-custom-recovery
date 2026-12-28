@@ -1,6 +1,7 @@
 <link rel="canonical" href="{{ .Permalink }}">
-{{ if eq .Layout "rescue" }}<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">{{ end }}
-<meta name="theme-color" content="#050912">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050912">
 <link rel="preload" href="{{ "fonts/nunito.woff2" | relURL }}" as="font" type="font/woff2" crossorigin>
 {{ $styles := resources.Get "site.css" }}
 {{ if eq .Layout "rescue" }}

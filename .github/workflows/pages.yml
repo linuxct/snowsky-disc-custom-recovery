@@ -60,6 +60,7 @@ jobs:
           SPL_STOCK="$PWD/.build/web-stock-boot.bin" make CROSS=mips-linux-gnu- rescue-test
           cd .build
           (cd rescue-web && sha256sum -c sdcr-rescue.zip.sha256)
+          echo "HUGO_SDCR_VERSION=$(jq -er '.tag_name' web-sdcr.json)" >> "$GITHUB_ENV"
           for page in rescue install; do
             id=$(<"$page-web-id")
             echo "$id  $page-web/$id/catalog.json" | sha256sum -c -
@@ -78,6 +79,7 @@ jobs:
           ./hugo --source "$GITHUB_WORKSPACE/site" --minify --panicOnWarning
           cd "$GITHUB_WORKSPACE"
           cp .build/engine/.build/web-release-id.txt site/public/
+          grep -Fq "/releases/tag/$HUGO_SDCR_VERSION" site/public/index.html
           for page in rescue install; do
             cp -a ".build/engine/.build/$page-web/." "site/public/$page/"
             id=$(<".build/engine/.build/$page-web-id")

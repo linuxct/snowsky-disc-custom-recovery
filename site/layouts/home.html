@@ -3,7 +3,11 @@
 <section class="cover" aria-labelledby="title">
   <div>
     <div class="byline">
-      <a href="{{ site.Params.repository }}/releases/tag/{{ .Params.version }}">{{ .Params.version }}</a>
+      {{ with getenv "HUGO_SDCR_VERSION" }}
+        <a href="{{ site.Params.repository }}/releases/tag/{{ . }}">{{ . }}</a>
+      {{ else }}
+        <a href="{{ site.Params.repository }}/releases/latest">Latest release</a>
+      {{ end }}
       <span>By {{ .Params.author }}</span> · {{ .ReadingTime }} min read
     </div>
     <h1 id="title">{{ .Title }}</h1>

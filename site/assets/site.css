@@ -6,18 +6,47 @@
 }
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   --width: 70rem;
   --font-main: Nunito, system-ui, sans-serif;
   --font-secondary: var(--font-main);
-  --background-color: #050912;
-  --heading-color: #f7faff;
-  --text-color: #c5d0df;
-  --link-color: #43f4b0;
-  --muted: #9babbe;
-  --rule: #233041;
-  --action: #ffc04b;
+  --background-color: #fff;
+  --heading-color: #141518;
+  --text-color: #34373c;
+  --muted: #585d65;
+  --link-color: #00684a;
+  --action: #1468c4;
+  --rule: #e2e3e5;
+  --field: #c9cbd0;
+  --hover: #f6f7f8;
+  --warning: #ae3019;
+  --warning-bg: #fff5eb;
+  --inline-bg: #e9f6f1;
+  --inline-border: #b7d8ca;
+  --button: var(--heading-color);
+  --button-text: var(--background-color);
+  --wordmark: grayscale(1) invert(1) contrast(1.2);
   scroll-padding-top: 2rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background-color: #050912;
+    --heading-color: #f7faff;
+    --text-color: #d3dae2;
+    --muted: #acb6c4;
+    --action: #43f4b0;
+    --link-color: var(--action);
+    --rule: #262e39;
+    --field: #434c5a;
+    --hover: #111823;
+    --warning: #ffbb84;
+    --warning-bg: #1b1917;
+    --inline-bg: #0a251f;
+    --inline-border: #185a49;
+    --button: #ffc04b;
+    --wordmark: none;
+  }
 }
 
 body { padding: 0 clamp(1.25rem, 5vw, 4rem); }
@@ -39,6 +68,7 @@ header, footer, header nav, .brand, header nav a, .actions, .actions a, .byline 
 }
 header, footer { justify-content: space-between; padding: 1.25rem 0; }
 header { border-bottom: 1px solid var(--rule); }
+.brand img:last-child { filter: var(--wordmark); }
 header nav { gap: clamp(1rem, 3vw, 2.25rem); }
 header nav a, footer a { color: var(--text-color); font-weight: 700; }
 header nav a { gap: .35rem; margin: 0; }
@@ -55,8 +85,8 @@ header a:hover, footer a:hover, aside a:hover { color: var(--link-color); }
 }
 .byline { gap: .65rem; color: var(--muted); font-weight: 650; }
 .byline a {
-  border: 1px solid #185a49;
-  background: #0a251f;
+  border: 1px solid var(--inline-border);
+  background: var(--inline-bg);
   border-radius: 2em;
   padding: .18rem .72rem;
   font-size: .9rem;
@@ -75,12 +105,12 @@ h1 {
 .actions a { gap: .55rem; font-weight: 800; color: var(--heading-color); }
 .actions a:first-child {
   border-radius: 3em;
-  color: #14100a;
-  background: var(--action);
+  color: var(--button-text);
+  background: var(--button);
   padding: .8rem 1.4rem;
 }
-.actions a:first-child:hover { text-decoration: none; background: #ffd383; }
-.actions a:last-child svg { color: var(--action); }
+.actions a:first-child:hover { text-decoration: none; opacity: .88; }
+.actions a:last-child svg { color: var(--button); }
 
 /* The center label of the record is the actual 360 × 360 menu. */
 .record {
@@ -159,23 +189,23 @@ article h2 {
   font-weight: 825;
 }
 article h3 { margin: 2.3rem 0 1rem; font-size: 1.55rem; }
-article a { text-decoration: underline; text-decoration-color: #25735e; }
+article a { text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 65%, transparent); }
 article a:hover { text-decoration-color: currentColor; }
 article ul, article ol { padding-left: 1.5em; }
 article li { margin: .65em 0; padding-left: .35em; }
 article li::marker { color: var(--link-color); font-weight: 850; }
-article ol li::marker { color: var(--action); }
-article code { color: var(--link-color); background: #11242c; padding: .1em .3em; font-size: .9em; }
+article ol li::marker { color: var(--button); }
+article code { color: var(--link-color); background: var(--inline-bg); padding: .1em .3em; font-size: .9em; }
 article blockquote {
   margin: 1.8rem 0;
   color: var(--text-color);
-  background: #1b1917;
-  border-left: 3px solid var(--action);
-  border-radius: 0 .65rem .65rem 0;
+  background: var(--warning-bg);
+  border: 0;
+  border-radius: .65rem;
   padding: 1rem 1.4rem;
   font-style: normal;
 }
-blockquote strong { color: var(--action); }
+blockquote strong { color: var(--warning); }
 blockquote p { margin: 0; }
 footer { border-top: 1px solid var(--rule); }
 
