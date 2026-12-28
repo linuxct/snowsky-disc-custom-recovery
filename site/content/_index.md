@@ -101,7 +101,7 @@ The custom SPL is a small patch applied to FiiO's original bootloader, rather th
 ## Downloads and source code {#downloads}
 
 - [Snowsky Disc Custom Recovery](https://github.com/linuxct/snowsky-disc-custom-recovery/releases/latest)
-- [Custom Firmware Installer (v0.4.0)](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/tag/v0.4.0)
+- [Custom Firmware Installer](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet/releases/latest)
 - [SDCR source code](https://github.com/linuxct/snowsky-disc-custom-recovery)
 - [Custom Firmware Installer source code](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet)
 
