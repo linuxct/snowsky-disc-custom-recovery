@@ -150,7 +150,7 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 }
 .restore button:enabled:hover { opacity: .88; }
 .restore button:enabled:active { opacity: .75; }
-.restore button:disabled { background: var(--hover); color: var(--muted); }
+.restore button:is(:disabled, [aria-disabled="true"]) { background: var(--hover); color: var(--muted); }
 .feedback { position: relative; padding-top: 1rem; color: var(--muted); font-size: .925rem; }
 .feedback progress { position: absolute; width: 100%; height: .45rem; top: .3rem; accent-color: var(--button); }
 #rescue-status { margin: 0; min-height: 2.9em; text-wrap: pretty; }
