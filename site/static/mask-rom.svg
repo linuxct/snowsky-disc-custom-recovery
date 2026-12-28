@@ -2,7 +2,6 @@
   <title>Hold VOL− on the right while connecting USB-C underneath the Disc</title>
   <style>
     :root { color: #141518; }
-    .case { fill: #e6eaef; stroke: #596372; stroke-width: 1.3; }
     .action { fill: #ffc04b; }
     .arrow { fill: none; stroke: currentColor; stroke-width: 2; }
     @media (prefers-color-scheme: dark) { :root { color: #f7faff; } }
@@ -17,61 +16,80 @@
   </defs>
 
   <g stroke-linejoin="round" stroke-linecap="round">
-    <g class="case">
-      <rect x="234" y="7" width="12" height="8" rx="2"/>
-      <rect x="81" y="10" width="205" height="199" rx="12"/>
-      <rect x="81" y="10" width="186" height="186" rx="11"/>
-      <path d="m264 192 16 15"/>
-    </g>
-    <g fill="#4c5561" transform="translate(101 29) scale(.071 .067)">
-      <use href="#arms" x="-198" y="-196"/>
-      <use href="#arms" x="-198" y="-196" transform="rotate(180)"/>
-    </g>
-    <circle cx="174" cy="103" r="78.5" fill="#14171c"/>
-    <circle cx="174" cy="103" r="63" fill="#22262d"/>
-
-    <!-- The right edge has a round play/pause key and one continuous rocker. -->
-    <g stroke="#434c59" stroke-width="1.25" fill="#fafbfc">
-      <circle cx="276.5" cy="34" r="6.4"/>
-      <rect x="271" y="54" width="11" height="62" rx="5.5"/>
-      <path class="action" d="M271 85h11v25.5a5.5 5.5 0 0 1-11 0Z"/>
-    </g>
-    <path fill="#252a32" d="M273 31.3v5.4l3.6-2.7Z M277.2 31.5h1.1v5h-1.1ZM279.4 31.5h1.1v5h-1.1Z"/>
-    <path stroke="#252a32" stroke-width="1.55" d="M273.8 60h5.4m-2.7-2.7v5.4M273.8 110h5.4"/>
-
-    <!-- Lanyard channel, 4.4 and 3.5 mm sockets, USB-C and microSD. -->
-    <g fill="#222831">
-      <rect x="270" y="179" width="3.8" height="6" rx=".75"/>
-      <rect x="248" y="198" width="6.5" height="2.6" rx=".65"/>
-      <ellipse cx="106" cy="202" rx="8.5" ry="4"/>
-      <ellipse cx="138" cy="202" rx="6.5" ry="3.3"/>
-      <rect x="163" y="200" width="26" height="5.8" rx="2.9"/>
-      <rect x="206" y="201" width="36" height="3.2" rx="1.6"/>
-    </g>
-    <path stroke="#e6eaef" stroke-width="1.1" d="M168 203h16"/>
-    <g fill="none" stroke="#596372" stroke-width=".9">
-      <circle cx="123" cy="205" r="1.5"/>
-      <circle cx="246" cy="205" r="1.5"/>
-      <path d="M201 200.5h2l1 1v3h-3Z"/>
-    </g>
-
-    <!-- Plug, socket and insertion arrow share the same centreline. -->
-    <g transform="translate(176 0)">
-      <g class="case">
-        <rect x="-11" y="231" width="22" height="19" rx="2.5"/>
-        <path d="M-5 285v-13H5v13"/>
-        <rect x="-7" y="267" width="14" height="10" rx="2"/>
-        <rect class="action" x="-16" y="246" width="32" height="24" rx="4"/>
+    <!-- Millimetres. Keep the 68 mm face square; each mm of depth projects
+         0.5 right and 0.25 down, including the sides of the plug. -->
+    <g transform="matrix(2.62 0 0 2.62 86.06 7)">
+      <g stroke="#596372" stroke-width=".25">
+        <path fill="#909baa" d="M65.872 .406l6.15 3.075a3.85 3.85 0 0 1 2.128 3.444V67.225
+          a3.85 3.85 0 0 1-3.85 3.85H10a3.85 3.85 0 0 1-1.722-.406l-6.15-3.075Z"/>
+        <path fill="#b4bfcc" d="M65.872 .406l5.35 2.675a3.85 3.85 0 0 1 2.128 3.444V66.825
+          a3.85 3.85 0 0 1-3.85 3.85H9.2a3.85 3.85 0 0 1-1.722-.406l-5.35-2.675Z"/>
+        <path fill="#9eaab9" stroke="none" d="M2.128 67.59l5.35 2.675q.79 .41 1.722 .41h60.3l-5.35-2.675Z"/>
+        <rect width="68" height="68" rx="3.85" fill="#e6eaef"/>
       </g>
-      <g stroke="#252a32" stroke-width="1.5" fill="#252a32">
-        <path d="M0 264v-11m0 9-4-3v-2m4 3 4-3v-2" fill="none"/>
-        <path stroke="none" d="m0 250 2.4 4h-4.8ZM2.5 253.5h3v3h-3Z"/>
-        <circle cx="-4" cy="256" r=".85"/>
-        <circle cy="264" r="1.35"/>
+      <g fill="#4c5561" transform="translate(7.7 6.85) scale(.0254 .024)">
+        <use href="#arms" x="-198" y="-196"/>
+        <use href="#arms" x="-198" y="-196" transform="rotate(180)"/>
       </g>
-      <path class="arrow" d="M0 226v-12m-5.5 5.5L0 214l5.5 5.5"/>
+      <circle cx="34" cy="34" r="28.7" fill="#636c76"/>
+      <circle cx="33.75" cy="33.875" r="28.44" fill="#111419" stroke="#f3f5f7" stroke-width=".22"/>
+      <circle cx="33.75" cy="33.875" r="22.86" fill="#1c2026"/>
+
+      <!-- Right edge: strap opening, play/pause and the raised rocker. -->
+      <g transform="matrix(.5 .25 0 1 68 0)">
+        <rect x="1.55" y="60.65" width="1.9" height="2.43" rx=".18" fill="#20252c"/>
+        <g fill="#414b59">
+          <path d="M4.8 5.55l1.48-.37a2.43 2.43 0 0 1 1.14 4.7l-1.48 .37a2.43 2.43 0 0 1-1.14-4.7Z"/>
+          <path d="M3.08 17a2.24 2.24 0 0 1 1.7-2.18l1.48-.37A2.24 2.24 0 0 1 9.04 16.63V35.43
+            a2.24 2.24 0 0 1-1.7 2.18l-1.48 .37A2.24 2.24 0 0 1 3.08 35.8Z"/>
+          <path d="M3.48 26.4h3.8v9.4a1.9 1.9 0 0 1-3.8 0Z" fill="#d29830"/>
+        </g>
+        <g transform="translate(1.48 -.37)" stroke="#424c59" stroke-width=".34" fill="#f7f9fa">
+          <circle cx="5.32" cy="7.87" r="2.22"/>
+          <path d="M4 6.93v1.88l1.37-.94Z M5.86 7v1.74M6.57 7v1.74" fill="#293037"/>
+          <rect x="3.44" y="15.2" width="3.76" height="22.4" rx="1.88"/>
+          <path class="action" d="M3.44 26.4H7.2v9.32a1.88 1.88 0 0 1-3.76 0Z"/>
+          <path stroke="#171c23" stroke-width=".54" d="M4.17 17.12h2.3M5.32 16.3v1.64M4.17 35.87h2.3"/>
+        </g>
+      </g>
+
+      <!-- Underside: the two headphone sockets, USB-C and microSD. -->
+      <g transform="matrix(1 0 .5 .25 0 68)" fill="#171c23">
+        <circle cx="9.08" cy="5.4" r="3.35"/>
+        <circle cx="20.74" cy="5.4" r="2.64"/>
+        <rect x="30.62" y="4.59" width="9.26" height="3.32" rx="1.62"/>
+        <rect x="45.7" y="5.27" width="13.08" height="1.78" rx=".82"/>
+        <rect x="60.65" y="1.55" width="2.43" height="1.9" rx=".18"/>
+        <g fill="#687381">
+          <circle cx="15.4" cy="8.5" r="1.17"/>
+          <circle cx="60.1" cy="8.5" r="1.17"/>
+        </g>
+      </g>
+
+      <!-- Centreline: 35.25 mm from the left, 6.25 mm behind the face. -->
+      <g transform="translate(38.375 79.313)" stroke="#596372" stroke-width=".32">
+        <path d="M-1.6 43V23h3.2v20" fill="#e5e9ec"/>
+        <rect x="-2.34" y="18" width="4.68" height="4.8" rx=".65" fill="#c6d0d9"/>
+        <path d="M-2.3 20.85h4.6M-2.3 21.76h4.6" stroke-width=".25"/>
+        <g transform="translate(-4.6 -.25)">
+          <path fill="#87919f" d="M7.924 .053l1 .5a.5 .5 0 0 1 .276 .447V7a.5 .5 0 0 1-.5 .5H1.5a.5 .5 0 0 1-.224-.053l-1-.5Z"/>
+          <rect width="8.2" height="7" rx=".5" fill="#c4cbd3"/>
+        </g>
+        <g transform="translate(-6.4 6.1)">
+          <path fill="#d69933" d="M10.109 .132l2 1a1.25 1.25 0 0 1 .691 1.118v9.9
+            a1.25 1.25 0 0 1-1.25 1.25h-8.3a1.25 1.25 0 0 1-.559-.132l-2-1Z"/>
+          <rect width="10.8" height="12.4" rx="1.25" class="action"/>
+        </g>
+        <g transform="translate(-1 12.3)" stroke="#20252c" stroke-width=".5" fill="#20252c">
+          <path d="M0 3.3v-6m0 4.9-1.9-1.5v-1.6M0 .85l1.9-1.5v-1.3" fill="none"/>
+          <path stroke="none" d="M0-4.2l.94 1.8h-1.88ZM1.25-2.4h1.3v1.3h-1.3Z"/>
+          <circle cx="-1.9" cy="-1.1" r=".41"/>
+          <circle cy="3.3" r=".58"/>
+        </g>
+      </g>
     </g>
-    <path class="arrow" d="M328 110h-34m6-6-6 6 6 6"/>
-    <text x="337" y="116" fill="currentColor" font-family="system-ui,sans-serif" font-size="17" font-weight="700">VOL−</text>
+    <path class="arrow" transform="translate(186.603 203.566)" d="M0 6V-6m-5.5 5.5L0-6l5.5 5.5"/>
+    <path class="arrow" transform="translate(286.141 104.418)" d="M34 0H0m6-6L0 0l6 6"/>
+    <text x="329.141" y="110.418" fill="currentColor" font-family="system-ui,sans-serif" font-size="17" font-weight="700">VOL−</text>
   </g>
 </svg>
