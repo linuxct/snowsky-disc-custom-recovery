@@ -23,6 +23,10 @@ LIMITS = {ROOTFS: 24 << 20, KERNEL: 8 << 20, STOCK_KERNEL: 8 << 20,
           PATCH: factory.END - factory.START, INFO: 4096, 'SHA256SUMS': 4096,
           KIT: 192 << 20, KIT + '.sha256': 256}
 PROFILES = Path(__file__).resolve().parent / 'spl/nand_profiles.h'
+# The first release predates dual-SPL support. Validate its own exact metadata
+# and rescue files; never use its December kit as the website's rescue payload.
+FIRST_RELEASE = '81d062529c61a75de416e03e2a612b8daf93f689'
+FIRST_PROFILES = '5c7d3f54ed509642a80bbf5a83972c0dd99a57d96b46ddd4732ad1f9dabe8dca'
 
 
 def download(url, size, path):
@@ -93,7 +97,8 @@ def stock_profile(directory, info, hashes, kernel_size):
         if kit.getinfo('stock-boot.bin').file_size != factory.MTD0_SIZE:
             raise ValueError('Unexpected factory SPL size')
         (directory / 'stock-boot.bin').write_bytes(kit.read('stock-boot.bin'))
-        for name, length, digest in (('spl/nand_profiles.h', PROFILES.stat().st_size, info['NAND_PROFILES_SHA256']),
+        profile_size = 1823 if info['NAND_PROFILES_SHA256'] == FIRST_PROFILES else PROFILES.stat().st_size
+        for name, length, digest in (('spl/nand_profiles.h', profile_size, info['NAND_PROFILES_SHA256']),
                                      (STOCK_KERNEL, kernel_size, hashes[STOCK_KERNEL])):
             with kit.open(name) as src:
                 if kit.getinfo(name).file_size != length or file_digest(src, 'sha256').hexdigest() != digest:
@@ -119,13 +124,18 @@ def stage(release, revision, dest, publish, stock_boot):
             raise ValueError('SDCR build metadata does not match the selected commit')
         firmware = info['FIRMWARE_TAG']
         recovery = int(info['RECOVERY_VERSION'])
+        legacy = revision == FIRST_RELEASE and release['tag_name'] == 'v0.1.0'
+        expected = factory.DEC if legacy else factory.JUL
+        nand = FIRST_PROFILES if legacy else sha256(PROFILES.read_bytes()).hexdigest()
+        if not legacy and any(info.get(k) != v for k, v in factory.patch_metadata().items()):
+            raise ValueError('SDCR release is missing a verified SPL profile')
         if (not re.fullmatch(r'[0-9]+\.[0-9]{2}', firmware) or recovery <= 0 or
                 not info['OTA_URL'].startswith(f'{ARCHIVE}/releases/download/{firmware}/') or
                 not re.fullmatch('[0-9a-f]{64}', info['OTA_SHA256']) or
-                info['NAND_PROFILES_SHA256'] != sha256(PROFILES.read_bytes()).hexdigest()):
+                info['NAND_PROFILES_SHA256'] != nand):
             raise ValueError('Invalid SDCR firmware or NAND profiles')
         selector = (directory / PATCH).read_bytes()
-        if (info['STOCK_SPL_SHA256'] != factory.STOCK_SHA or info['CUSTOM_SPL_SHA256'] != factory.PATCHED_SHA or
+        if (info['STOCK_SPL_SHA256'] != expected.stock or info['CUSTOM_SPL_SHA256'] != expected.custom or
                 info['SELECTOR_SHA256'] != hashes[PATCH] or info['SELECTOR_OFFSET'] != f'{factory.START:#x}' or
                 info['SELECTOR_SIZE'] != str(len(selector)) or selector != factory.SELECTOR.read_bytes()):
             raise ValueError('SDCR selector or SPL identity mismatch')
@@ -133,7 +143,10 @@ def stage(release, revision, dest, publish, stock_boot):
         stock = stock_profile(directory, info, hashes, len(kernel))
         # The factory SPL in this release must still produce the reviewed candidate.
         boot = directory / 'stock-boot.bin'
-        factory.patch(factory.read_stock(boot), selector)
+        original = factory.read_stock(boot)
+        if sha256(original).hexdigest() != expected.stock:
+            raise ValueError('SPL does not match the release rescue kit')
+        factory.patch(original, selector)
         root = (directory / ROOTFS).read_bytes()
         if info['SDCR_KERNEL_SHA256'] != hashes[KERNEL]:
             raise ValueError('SDCR kernel identity mismatch')

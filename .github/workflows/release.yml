@@ -66,30 +66,24 @@ jobs:
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
 
-      - name: Supply only the verified stock boot partition on trusted builds
+      - name: Verify the shared patch against both stock boot partitions
         if: github.event_name != 'pull_request' && github.repository == 'linuxct/snowsky-disc-custom-recovery' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         env:
+          CROSS: mips-linux-gnu-
           FACTORY_SPL: ${{ secrets.SDCR_FACTORY_SPL }}
-        run: |
-          set -o pipefail
-          if [[ -n $FACTORY_SPL ]]; then
-            umask 077
-            printf %s "$FACTORY_SPL" | base64 -d | gzip -dc > "$RUNNER_TEMP/stock-boot.bin"
-            python3 spl/stock.py "$RUNNER_TEMP/stock-boot.bin"
-            echo "SPL_STOCK=$RUNNER_TEMP/stock-boot.bin" >> "$GITHUB_ENV"
-          fi
-          echo "BUILD_RESCUE=1" >> "$GITHUB_ENV"
+          FACTORY_SPL_JULY: ${{ secrets.SDCR_FACTORY_SPL_JULY }}
+        run: bash .github/stock-spls.sh
 
       - name: Verify the latest DISC OTA, build and test Recovery and the Custom SPL patch
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
           export SOURCE_DATE_EPOCH
           targets=(release)
-          if [[ ${BUILD_RESCUE:-} == 1 ]]; then targets+=(rescue-kit); fi
+          if [[ -n ${SPL_STOCK:-} ]]; then targets+=(custom-spl-test rescue-kit); fi
           OTA_RELEASE_JSON="$RUNNER_TEMP/ota-release.json" make -j"$(nproc)" CROSS=mips-linux-gnu- "${targets[@]}"
           cd .build/dist
           sha256sum -c SHA256SUMS
-          if [[ ${BUILD_RESCUE:-} == 1 ]]; then sha256sum -c sdcr-rescue.zip.sha256; fi
+          if [[ -n ${SPL_STOCK:-} ]]; then sha256sum -c sdcr-rescue.zip.sha256; fi
           cat build-info.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,11 +171,11 @@ jobs:
           cat > notes.md <<'NOTES'
           **Recovery**: [Install SDCR over USB](https://linuxct.github.io/snowsky-disc-custom-recovery/install/) or choose **Install SDCR** in the [installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet). `recovery-kernel.bin` and `recovery-rootfs.squashfs` belong together. Neither is a MainOS image. The kernel change replaces only the startup picture.
 
-          **Emergency rescue**: Open the [WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/) or verify `sdcr-rescue.zip` against `sdcr-rescue.zip.sha256` and use the [offline instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue). Rescue restores the factory SPL and Recovery by default. Replacing MainOS is optional. Not for NAND `e5b2`.
+          **Emergency rescue**: Open the [WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/) or verify `sdcr-rescue.zip` against `sdcr-rescue.zip.sha256` and use the [offline instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue). Rescue installs the July 2026 factory SPL and stock Recovery. It upgrades December 2025 bootloaders. Replacing MainOS is optional.
 
           **Custom SPL**: Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
 
-          `custom-spl-patch.bin` is the 204-byte patch already embedded in Recovery. **Do not flash it directly.** SPL compatibility is independent of the OTA version. Recovery checks the installed SPL before applying the patch and updating the CRCs. You don't need a separate patch file on the SD card.
+          `custom-spl-patch.bin` is the same 204-byte patch for both [supported SPL revisions](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility). **Do not flash it directly.** Recovery applies it to the verified original, keeps its revision and checks the resulting image. Only the July SPL supports NAND `E5B2`. Downgrades are blocked.
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES

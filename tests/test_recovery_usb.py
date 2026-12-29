@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run the ROM reader and writer on the MIPS SFC model, including both slot boundaries."""
+from hashlib import sha256
 import unittest
 from unittest.mock import patch
 
+from test_boot_block import BootBoard
 from test_spl import Board, ECC, ERASED, OTA, TWO_PLANE, raw_step, run
+from test_stock import source_for
 import recovery_usb as rec
 
 FIRST = 0x09200000 // 2048
@@ -61,6 +64,27 @@ class RecoveryBoard(Board):
                     self.features[0xc0] = 8 if self.failure == 'program' else 0
                 return
         super().sfc_write(uc, offset, size, val, data)
+
+
+class BootSelection(unittest.TestCase):
+    def test_backup_record_requires_the_correct_custom_selector(self):
+        image = bytes(run.IMAGE_BYTES)
+        self.enterContext(patch.object(run, 'KERNEL_SHA', sha256(image).hexdigest()))
+        self.enterContext(patch.object(run.time, 'sleep', lambda seconds: None))
+        for version, chip in [(run.factory.DEC, 0x0b12), (run.factory.JUL, 0xe5b2)]:
+            with self.subTest(version=version.date):
+                original = run.factory.read_stock(source_for(version))
+                board = BootBoard(original)
+                board.id = chip
+                board.block[:] = run.record(run.BACKUP)
+                rom = run.Rom(board)
+                with self.assertRaisesRegex(RuntimeError, 'requires the verified Custom SPL'):
+                    rec.check_boot(rom)
+                board.boot[:] = run.factory.patch(original, run.factory.SELECTOR.read_bytes())
+                board.set_kernel(image)
+                self.assertEqual(rec.check_boot(rom), (version.custom, run.BACKUP, chip))
+                self.assertEqual(board.block, run.record(run.BACKUP))
+                self.assertFalse(board.changes)
 
 
 class Recovery(unittest.TestCase):

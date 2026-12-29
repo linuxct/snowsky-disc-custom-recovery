@@ -5,8 +5,13 @@ from spl import factory
 selector = factory.SELECTOR.read_bytes()
 if len(selector) != factory.END - factory.START:
     raise SystemExit('Wrong selector size')
-print(f'#define STOCK_BOOT_SHA "{factory.STOCK_SHA}"')
-print(f'#define CUSTOM_BOOT_SHA "{factory.PATCHED_SHA}"')
+print('static const struct { const char *sha; unsigned end; enum boot_image partner; } spl_pins[] = {')
+for profile in factory.PROFILES:
+    name = {factory.DEC.date: 'DEC', factory.JUL.date: 'JUL'}[profile.date]
+    stock, custom = f'BOOT_{name}_STOCK', f'BOOT_{name}_CUSTOM'
+    print(f'    [{stock}] = {{"{profile.stock}", {profile.end:#x}, {custom}}},')
+    print(f'    [{custom}] = {{"{profile.custom}", {profile.end:#x}, {stock}}},')
+print('};')
 print('static const unsigned char custom_spl_patch[] = {')
 for i in range(0, len(selector), 12):
     print('    ' + ', '.join(f'0x{x:02x}' for x in selector[i:i + 12]) + ',')

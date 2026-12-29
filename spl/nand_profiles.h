@@ -6,9 +6,8 @@
  * Cache widths also match discfw's chips.h (6814410c44c3).
  * Intentionally included with different NAND definitions by Linux and USB.
  */
-/* Linux supports this part, but the verified factory SPL has no matching
- * READID entry. Do not write that bootloader to this part, even in rescue. */
-#define DISC_KERNEL_ONLY_ID 0xe5b2u
+/* Only the July 2026 SPL has a READID entry for this part. */
+#define DISC_JULY_ONLY_ID 0xe5b2u
 
 #ifdef NAND
 NAND(0x0b12, 128, 8, 4, 0x8000, 2, 0) /* XT26G02C */

@@ -15,12 +15,20 @@ const char *os_boot_main(void);
 const char *os_boot_recovery(void);
 
 /* Installation is only allowed from an idle recovery. Never change mtd5. */
-enum boot_image { BOOT_UNKNOWN, BOOT_STOCK, BOOT_CUSTOM };
+enum boot_image {
+    BOOT_UNKNOWN, BOOT_DEC_STOCK, BOOT_DEC_CUSTOM, BOOT_JUL_STOCK, BOOT_JUL_CUSTOM
+};
+static inline int boot_stock(enum boot_image image) {
+    return image == BOOT_DEC_STOCK || image == BOOT_JUL_STOCK;
+}
+static inline int boot_custom(enum boot_image image) {
+    return image == BOOT_DEC_CUSTOM || image == BOOT_JUL_CUSTOM;
+}
 const char *spl_review(enum boot_image *installed);
 const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]);
-const char *spl_review_backup(unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]);
-const char *spl_check_copy(const struct image *img, enum boot_image *installed);
-const char *spl_restore(const struct image *img);
+const char *spl_review_backup(enum boot_image installed, unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]);
+const char *spl_check_copy(const struct image *img, enum boot_image *installed, enum boot_image *target);
+const char *spl_restore(const struct image *img, enum boot_image expected);
 const char *spl_apply(enum boot_image expected);
 /* True after an uncertain block-zero erase until a verified repair. */
 int spl_unsafe(void);

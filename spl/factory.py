@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Apply the Custom SPL patch to a local DISC 2.73 SPL dump. Offline only; no USB or flashing."""
+"""Apply the Custom SPL patch to a verified DISC boot partition. Offline only."""
 import argparse
 import hashlib
 import os
@@ -8,21 +8,71 @@ from pathlib import Path
 import stat
 import struct
 import sys
+from typing import NamedTuple
 
 SELECTOR = Path(__file__).resolve().parents[1] / '.build/spl/custom-spl-patch.bin'
 MTD0_SIZE = 2 << 20
-STOCK_SHA = '55653576e5fc4dbd680203f4250ecd77d249d37ed775377453ea2f164f263a27'
-PATCHED_SHA = '89b8c943b1ea27a4e85262a3ae72ee77fb1d941253b64ba3a770b7619c01c2e0'
-# File offsets in this exact build, relative to the TCSM load base 0xb2401000.
+
+
+class Profile(NamedTuple):
+    date: str
+    end: int
+    stock: str
+    custom: str
+    stock_block: str
+    custom_block: str
+    code_crc: int
+    head_crc: int
+
+
+# Ordered oldest first. Dates are labels, never evidence of compatibility.
+DEC = Profile('20251219', 0x40e4,
+              '55653576e5fc4dbd680203f4250ecd77d249d37ed775377453ea2f164f263a27',
+              '89b8c943b1ea27a4e85262a3ae72ee77fb1d941253b64ba3a770b7619c01c2e0',
+              'fe425319de192ce1bbefe1065e419ad7fb054343d48e98db7bdfac9d98d93123',
+              '932d6712987c736eaf49dec096785cf8bbde138bbf99668cb4ec6aa449d91237',
+              0x20, 0x24)
+JUL = Profile('20260724', 0x4114,
+              '3a3c248bacb69556cb8cb38e4a85414e81ef34fc9fdb506d23f3207dcd1719bc',
+              'eaff1050385e78cc4f8a99294d0c8507b2def7dc49167d370a3135b095c0875a',
+              '4e39b12b5f6162194bf68b3e443ac2e89db527a916d5c1f9667874dc87ff29f2',
+              '728832ceaa969d1c2ad1cb3c5cc1e9e3ff1efe08c30d53086483c08e55050a6b',
+              0x50, 0x3f)
+PROFILES = DEC, JUL
+# The selector, its callees and its inputs occupy the same addresses in both
+# builds. The extra four NAND descriptors in July change the CRC boundary.
 START, END = 0x2940, 0x2a0c
-BODY = slice(0x800, 0x40e4)
 # X2000 Programming Manual, table 40-4. The header covers both other CRCs.
 CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
 
 
+def patch_metadata():
+    fields = {}
+    for rev in PROFILES:
+        prefix = f'SPL_{rev.date}_'
+        fields[prefix + 'STOCK_SHA256'] = rev.stock
+        fields[prefix + 'CUSTOM_SHA256'] = rev.custom
+        fields[prefix + 'CODE_END'] = hex(rev.end)
+    return fields
+
+
+def profile(digest):
+    for revision in PROFILES:
+        if digest in (revision.stock, revision.custom):
+            return revision
+    raise ValueError(f'Unrecognized SPL SHA-256: {digest}')
+
+
+def body_end(image):
+    end = int.from_bytes(image[12:14], 'little')
+    if end > len(image) or not any(p.end == end for p in PROFILES):
+        raise ValueError('Unrecognized SPI NAND code length')
+    return end
+
+
 def boot_chips(image):
     """IDs in the verified factory SPL's 2048-byte page table."""
-    entries = struct.iter_unpack('<HHHH4x', memoryview(image)[0x3e50:BODY.stop])
+    entries = struct.iter_unpack('<HHHH4x', memoryview(image)[0x3e50:body_end(image)])
     return {vendor << 8 | device for page, vendor, device, _ in entries
             if page == 2048 and vendor < 256 and device < 256}
 
@@ -39,7 +89,7 @@ def crc7(data):
 
 def check_crcs(image):
     data = memoryview(image)
-    for offset, region, name in ((CODE_CRC, BODY, 'code'),
+    for offset, region, name in ((CODE_CRC, slice(0x800, body_end(image)), 'code'),
                                  (ENV_CRC, slice(0x100, 0x200), 'environment'),
                                  (HEAD_CRC, slice(0, HEAD_CRC), 'header')):
         if crc7(data[region]) != image[offset]:
@@ -48,7 +98,8 @@ def check_crcs(image):
 
 def read_stock(path):
     image = read_dump(path)
-    if hashlib.sha256(image).hexdigest() != STOCK_SHA:
+    digest = hashlib.sha256(image).hexdigest()
+    if not any(digest == rev.stock for rev in PROFILES):
         raise ValueError('Expected the original DISC factory mtd0 capture')
     check_crcs(image)
     return image
@@ -66,18 +117,17 @@ def read_dump(path):
 def patch(image, selector):
     """Return a new candidate or None if this exact patch is already present."""
     identity = hashlib.sha256(image).hexdigest()
-    if identity == PATCHED_SHA:
+    revision = profile(identity)
+    if identity == revision.custom:
         return None
-    if identity != STOCK_SHA:
-        raise ValueError(f'Unrecognized mtd0 SHA-256: {identity}; refusing to patch')
     if len(selector) != END - START:
         raise ValueError('Wrong selector size')
     result = bytearray(image)
     result[START:END] = selector
-    result[CODE_CRC] = crc7(memoryview(result)[BODY])
+    result[CODE_CRC] = crc7(memoryview(result)[0x800:revision.end])
     result[HEAD_CRC] = crc7(result[:HEAD_CRC])
     check_crcs(result)
-    if hashlib.sha256(result).hexdigest() != PATCHED_SHA:
+    if hashlib.sha256(result).hexdigest() != revision.custom:
         raise ValueError('Candidate SHA-256 mismatch; check the selector build')
     return result
 
@@ -92,13 +142,14 @@ def main(argv=None):
     if candidate is None:
         print('Custom SPL already present. No output written.')
         return
-    print(f'Known factory SPL. Patched candidate SHA-256: {PATCHED_SHA}')
+    revision = profile(hashlib.sha256(image).hexdigest())
+    print(f'Factory SPL {revision.date}. Patched candidate SHA-256: {revision.custom}')
     print('Offline analysis only. Not validated for NAND boot or USB launch. Do not flash.')
     if args.output is not None:
         fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, 'wb') as f:
             f.write(candidate)
-        if hashlib.sha256(read_dump(args.output)).hexdigest() != PATCHED_SHA:
+        if hashlib.sha256(read_dump(args.output)).hexdigest() != revision.custom:
             raise ValueError('Output readback mismatch')
         print(f'Wrote private candidate: {args.output}')
 

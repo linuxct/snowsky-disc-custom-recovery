@@ -47,7 +47,9 @@ static unsigned probe_id(const char *text) {
     return 0;
 }
 
-static const char *check_nand_profile(unsigned spare, int writing) {
+enum nand_support { BOTH_REVISIONS, JULY_ONLY, POSSIBLY_JULY_ONLY };
+
+static const char *check_nand_profile(unsigned spare, enum nand_support *support) {
     enum { READ_ALL = 3 };
     char *log = (char *)boot;
     int n = klogctl(READ_ALL, log, sizeof boot - 1);
@@ -79,14 +81,15 @@ static const char *check_nand_profile(unsigned spare, int writing) {
     strength -= '0';
     fprintf(stderr, "SPL: NAND probe=%04x spare=%u ECC strength=%d\n", id, spare, strength);
 
-    /* With the probe rotated out, never infer an ID from geometry. A
-     * write requires that every matching profile can boot this SPL. */
+    /* With the probe rotated out, never infer an ID from geometry.
+     * Carry the most restrictive matching profile into the write policy. */
+    *support = BOTH_REVISIONS;
     int match = 0;
     for (unsigned i = 0; i < PROFILE_COUNT; ++i) {
         if ((id && profiles[i].id != id) || profiles[i].spare != spare ||
             profiles[i].strength != strength) continue;
-        if (writing && profiles[i].id == DISC_KERNEL_ONLY_ID)
-            return id ? "SPL does not support this NAND" : "Need NAND ID - reboot Recovery";
+        if (profiles[i].id == DISC_JULY_ONLY_ID)
+            *support = id ? JULY_ONLY : POSSIBLY_JULY_ONLY;
         match = 1;
     }
     return match ? NULL : "Unexpected NAND profile";
@@ -128,14 +131,14 @@ static int layout_matches(void) {
     return !fclose(f) && ok;
 }
 
-static const char *boot_node(int fd, int writing) {
+static const char *boot_node(int fd, enum nand_support *support) {
     struct stat st;
     struct mtd_info_user m;
     if (fstat(fd, &st) || !S_ISCHR(st.st_mode) || st.st_rdev != makedev(MTD_CHAR_MAJOR, 0) ||
         ioctl(fd, MEMGETINFO, &m) || m.type != MTD_NANDFLASH || m.flags != MTD_CAP_NANDFLASH ||
         m.size != sizeof boot || m.erasesize != BLOCK_SIZE_BYTES || m.writesize != PAGE_BYTES)
         return "Wrong or inaccessible boot device";
-    return check_nand_profile(m.oobsize, writing);
+    return check_nand_profile(m.oobsize, support);
 }
 
 static int clean_ecc(int fd) {
@@ -175,15 +178,17 @@ static unsigned char crc7(unsigned start, unsigned end) {
 static enum boot_image pinned(const unsigned char digest[SHA_LEN]) {
     char hex[65];
     sha_text(digest, hex);
-    if (!strcmp(hex, STOCK_BOOT_SHA)) return BOOT_STOCK;
-    if (!strcmp(hex, CUSTOM_BOOT_SHA)) return BOOT_CUSTOM;
+    for (unsigned i = 1; i < sizeof spl_pins / sizeof *spl_pins; ++i)
+        if (!strcmp(hex, spl_pins[i].sha)) return i;
     return BOOT_UNKNOWN;
 }
 
 static enum boot_image identity(void) {
-    if (boot[9] != crc7(0x800, 0x40e4) || boot[14] != crc7(0x100, 0x200) ||
-        boot[15] != crc7(0, 15) || hash_block(boot, sizeof boot, boot_sha)) return BOOT_UNKNOWN;
-    return pinned(boot_sha);
+    if (hash_block(boot, sizeof boot, boot_sha)) return BOOT_UNKNOWN;
+    enum boot_image image = pinned(boot_sha);
+    if (!image || boot[9] != crc7(0x800, spl_pins[image].end) ||
+        boot[14] != crc7(0x100, 0x200) || boot[15] != crc7(0, 15)) return BOOT_UNKNOWN;
+    return image;
 }
 
 static const char *read_boot(int fd, enum boot_image *installed) {
@@ -205,22 +210,28 @@ int spl_unsafe(void) {
     return !lstat(ERASE_GUARD, &st) || errno != ENOENT;
 }
 
-static const char *open_boot(int *fd, int write_access, enum boot_image *installed) {
+static const char *open_boot(int *fd, int write_access, enum boot_image *installed,
+                             enum nand_support *support) {
     *installed = BOOT_UNKNOWN;
     if (spl_unsafe()) return "SPL unsafe - do not reboot";
     if (install_state() != NO_REQUEST) return "OS installation pending";
     if (!layout_matches()) return "Unexpected NAND partitions";
     *fd = open("/dev/mtd0", (write_access ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW);
     if (*fd < 0) return "Cannot open boot device";
-    const char *err = boot_node(*fd, write_access);
+    const char *err = boot_node(*fd, support);
     return err ? err : read_boot(*fd, installed);
 }
 
-const char *spl_review(enum boot_image *installed) {
+static const char *review(enum boot_image *installed, enum nand_support *support) {
     int fd = -1;
-    const char *err = open_boot(&fd, 0, installed);
+    const char *err = open_boot(&fd, 0, installed, support);
     if (fd >= 0) close(fd);
     return err;
+}
+
+const char *spl_review(enum boot_image *installed) {
+    enum nand_support support;
+    return review(installed, &support);
 }
 
 static const char *write_spl(int fd, void *ctx) {
@@ -244,34 +255,45 @@ static enum boot_image copy_identity(const struct image *img) {
     return pinned(img->sha);
 }
 
-static const char *open_stock(struct image *stock, char relative[BACKUP_PATH]) {
-    if (backup_find(BACKUP_SPL, ".bin", STOCK_BOOT_SHA, relative))
+static const char *open_stock(struct image *stock, enum boot_image installed, char relative[BACKUP_PATH]) {
+    if (!boot_custom(installed)) return "No custom SPL installed";
+    enum boot_image target = spl_pins[installed].partner;
+    if (backup_find(BACKUP_SPL, ".bin", spl_pins[target].sha, relative))
         strcpy(relative, LEGACY_STOCK);
-    if (backup_open(stock, BACKUP_SPL, relative)) return "Need verified stock SPL backup";
-    if (copy_identity(stock) == BOOT_STOCK) return NULL;
+    if (backup_open(stock, BACKUP_SPL, relative)) return "Need matching stock SPL backup";
+    if (copy_identity(stock) == target) return NULL;
     close(stock->fd);
-    return "Invalid stock SPL backup";
+    return "Wrong stock SPL backup";
 }
 
-const char *spl_review_backup(unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]) {
+const char *spl_review_backup(enum boot_image installed, unsigned char sha[SHA_LEN], char relative[BACKUP_PATH]) {
     struct image stock;
-    const char *err = open_stock(&stock, relative);
+    const char *err = open_stock(&stock, installed, relative);
     if (err) return err;
     memcpy(sha, stock.sha, SHA_LEN);
     return close(stock.fd) ? "Cannot close SPL backup" : NULL;
 }
 
-static const char *already_installed(enum boot_image target) {
-    return target == BOOT_STOCK ? "Stock SPL already installed" : "Custom SPL already installed";
+/* Both inputs are independently pinned. E5B2 has no December READID
+ * entry: the only repair from that combination is explicit July stock. */
+static const char *transition(enum boot_image live, enum boot_image target, enum nand_support support) {
+    if (live == target)
+        return boot_stock(target) ? "Stock SPL already installed" : "Custom SPL already installed";
+    int from_dec = live == BOOT_DEC_STOCK || live == BOOT_DEC_CUSTOM;
+    if (!from_dec && (target == BOOT_DEC_STOCK || target == BOOT_DEC_CUSTOM))
+        return "Cannot downgrade the SPL";
+    if (support != BOTH_REVISIONS && from_dec && target != BOOT_JUL_STOCK)
+        return support == JULY_ONLY ? "Need July stock SPL for NAND" : "Need NAND ID - reboot Recovery";
+    return NULL;
 }
 
-const char *spl_check_copy(const struct image *img, enum boot_image *installed) {
+const char *spl_check_copy(const struct image *img, enum boot_image *installed, enum boot_image *target) {
     *installed = BOOT_UNKNOWN;
-    enum boot_image target = copy_identity(img);
-    if (target == BOOT_UNKNOWN) return "Unrecognized SPL backup";
-    const char *err = spl_review(installed);
-    if (!err && *installed == target) err = already_installed(target);
-    return err;
+    *target = copy_identity(img);
+    if (*target == BOOT_UNKNOWN) return "Unrecognized SPL backup";
+    enum nand_support support;
+    const char *err = review(installed, &support);
+    return err ? err : transition(*installed, *target, support);
 }
 
 /* Recheck every approved block against the open file. Only block zero can
@@ -289,14 +311,14 @@ static const char *load_spl(const struct image *img) {
 static const char *prepare(int fd, enum boot_image expected, const struct image *img) {
     struct image stock;
     const char *err;
-    if (expected == BOOT_STOCK) {
+    if (boot_stock(expected)) {
         /* Also require a fresh, read-back verified rescue copy when installing
          * a pinned custom backup rather than the built-in selector. */
         err = save_spl();
         if (err) return err;
     } else if (!img) {
         char relative[BACKUP_PATH];
-        err = open_stock(&stock, relative);
+        err = open_stock(&stock, expected, relative);
         if (err) return err;
         img = &stock;
     }
@@ -308,7 +330,7 @@ static const char *prepare(int fd, enum boot_image expected, const struct image 
     if (err) return err;
     if (!img) {
         memcpy(boot + 0x2940, custom_spl_patch, sizeof custom_spl_patch);
-        boot[9] = crc7(0x800, 0x40e4);
+        boot[9] = crc7(0x800, spl_pins[expected].end);
         boot[15] = crc7(0, 15);
     }
     return NULL;
@@ -350,7 +372,7 @@ static const char *verify_boot(int fd, enum boot_image target) {
         char actual[65];
         sha_text(digest, actual);
         fprintf(stderr, "Verify mtd0: physical_sha256=%s\n", actual);
-        if (strcmp(actual, target == BOOT_CUSTOM ? CUSTOM_BOOT_SHA : STOCK_BOOT_SHA))
+        if (strcmp(actual, spl_pins[target].sha))
             err = "SPL digest mismatch";
     }
     for (unsigned pos = 0; !err && pos < sizeof boot; pos += BLOCK_SIZE_BYTES)
@@ -375,11 +397,13 @@ static const char *program(int fd, enum boot_image target) {
     return verify_boot(fd, target);
 }
 
-static const char *change_spl(enum boot_image target, const struct image *img) {
+static const char *change_spl(enum boot_image expected, enum boot_image target, const struct image *img) {
     enum boot_image live;
+    enum nand_support support;
     int fd = -1;
-    const char *err = open_boot(&fd, 1, &live);
-    if (!err && live == target) err = already_installed(target);
+    const char *err = open_boot(&fd, 1, &live, &support);
+    if (!err) err = transition(live, target, support);
+    if (!err && live != expected) err = "SPL changed since approval";
     if (!err) err = check_power();
     if (!err) err = prepare(fd, live, img);
     if (!err && identity() != target) err = "Unexpected SPL candidate";
@@ -392,7 +416,7 @@ static const char *change_spl(enum boot_image target, const struct image *img) {
     }
     if (!err) {
         fprintf(stderr, "Flash mtd0: physical=0 bytes=%u expected_sha256=%s\n",
-                BLOCK_SIZE_BYTES, target == BOOT_CUSTOM ? CUSTOM_BOOT_SHA : STOCK_BOOT_SHA);
+                BLOCK_SIZE_BYTES, spl_pins[target].sha);
         fsync(STDERR_FILENO);
         err = program(fd, target);
     }
@@ -402,11 +426,11 @@ static const char *change_spl(enum boot_image target, const struct image *img) {
 }
 
 const char *spl_apply(enum boot_image expected) {
-    if (expected != BOOT_STOCK && expected != BOOT_CUSTOM) return "No approved SPL action";
-    return change_spl(expected == BOOT_STOCK ? BOOT_CUSTOM : BOOT_STOCK, NULL);
+    if (!boot_stock(expected) && !boot_custom(expected)) return "No approved SPL action";
+    return change_spl(expected, spl_pins[expected].partner, NULL);
 }
 
-const char *spl_restore(const struct image *img) {
+const char *spl_restore(const struct image *img, enum boot_image expected) {
     enum boot_image target = copy_identity(img);
-    return target == BOOT_UNKNOWN ? "Unrecognized SPL backup" : change_spl(target, img);
+    return target == BOOT_UNKNOWN ? "Unrecognized SPL backup" : change_spl(expected, target, img);
 }

@@ -50,14 +50,17 @@ class Release(unittest.TestCase):
         self.selector = b'X' * (factory.END - factory.START)
         self.enterContext(patch.object(factory, 'SELECTOR', work / web.PATCH))
         factory.SELECTOR.write_bytes(self.selector)
-        boot = bytes(factory.MTD0_SIZE)
+        boot = bytearray(factory.MTD0_SIZE)
+        struct.pack_into('<H', boot, 12, factory.JUL.end)
+        boot[15] = factory.crc7(boot[:15])
         self.boot = work / 'stock.bin'
         candidate = bytearray(boot)
         candidate[factory.START:factory.END] = self.selector
-        candidate[factory.CODE_CRC] = factory.crc7(candidate[factory.BODY])
+        candidate[factory.CODE_CRC] = factory.crc7(candidate[0x800:factory.JUL.end])
         candidate[factory.HEAD_CRC] = factory.crc7(candidate[:factory.HEAD_CRC])
-        self.enterContext(patch.object(factory, 'STOCK_SHA', digest(boot)))
-        self.enterContext(patch.object(factory, 'PATCHED_SHA', digest(candidate)))
+        july = factory.JUL._replace(stock=digest(boot), custom=digest(candidate))
+        self.enterContext(patch.object(factory, 'JUL', july))
+        self.enterContext(patch.object(factory, 'PROFILES', (factory.DEC, july)))
 
         self.files = {web.ROOTFS: squashfs(b'custom'), web.KERNEL: kernel(b'C'),
                       web.STOCK_KERNEL: kernel(b'S'), web.PATCH: self.selector}
@@ -70,9 +73,9 @@ class Release(unittest.TestCase):
                          RECOVERY_KERNEL_SHA256=digest(self.files[web.STOCK_KERNEL]),
                          SDCR_KERNEL_SHA256=digest(self.files[web.KERNEL]),
                          NAND_PROFILES_SHA256=digest(web.PROFILES.read_bytes()),
-                         STOCK_SPL_SHA256=factory.STOCK_SHA, CUSTOM_SPL_SHA256=factory.PATCHED_SHA,
+                         STOCK_SPL_SHA256=july.stock, CUSTOM_SPL_SHA256=july.custom,
                          SELECTOR_SHA256=digest(self.selector), SELECTOR_OFFSET=hex(factory.START),
-                         SELECTOR_SIZE=str(len(self.selector)))
+                         SELECTOR_SIZE=str(len(self.selector)), **factory.patch_metadata())
         self.kit = {'stock-boot.bin': boot, 'stock-recovery.squashfs': self.original,
                     web.STOCK_KERNEL: self.files[web.STOCK_KERNEL], 'spl/nand_profiles.h': web.PROFILES.read_bytes(),
                     'sources.txt': f'SDCR: {web.REPO}/tree/{REVISION}\nFiiO Recovery v18: {self.info["OTA_URL"]}\n'
@@ -153,7 +156,8 @@ class Release(unittest.TestCase):
         self.reject(self.release(RECOVERY_VERSION='19'))
         for key in ('STOCK_RECOVERY_SHA256', 'RECOVERY_KERNEL_SHA256', 'SDCR_KERNEL_SHA256',
                     'NAND_PROFILES_SHA256', 'STOCK_SPL_SHA256', 'CUSTOM_SPL_SHA256', 'SELECTOR_SHA256',
-                    'SELECTOR_OFFSET', 'SELECTOR_SIZE', 'STOCK_RECOVERY_SIZE', 'OTA_SHA256'):
+                    'SELECTOR_OFFSET', 'SELECTOR_SIZE', 'STOCK_RECOVERY_SIZE', 'OTA_SHA256',
+                    *factory.patch_metadata()):
             with self.subTest(key=key):
                 self.reject(self.release(**{key: '0' * 64}))
 

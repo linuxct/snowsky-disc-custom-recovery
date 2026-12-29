@@ -77,7 +77,8 @@ class Kernel(unittest.TestCase):
         boot = factory.read_stock(Path(os.environ['SPL_STOCK']))
         patched = factory.patch(boot, factory.SELECTOR.read_bytes())
         cases = ((boot, b'ota:kernel2', 0), (patched, b'ota:kernel', PLAY))
-        for chip, (spl, flag, key) in itertools.product((0xc892, 0x0b12), cases):
+        chips = {0xc892, 0x0b12, 0xe5b2} & factory.boot_chips(boot)
+        for chip, (spl, flag, key) in itertools.product(chips, cases):
             board = FactoryBoard(spl, {REC: self.image}, flag, itertools.repeat(key), chip=chip)
             board.run(0x92403120, ENTRY)
             self.assertTrue(board.uc.mem_read(0xefffc0, len(self.image)) == self.image)

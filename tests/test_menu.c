@@ -262,6 +262,8 @@ const char *run_job(struct job *job) {
         if (job->op == REVIEW) {
             if (expected_path) assert(job->file && !strcmp(job->file, expected_path));
             job->installed = spl;
+            if (job->target == BACKUP_SPL)
+                job->spl_target = boot_custom(spl) ? BOOT_JUL_STOCK : BOOT_JUL_CUSTOM;
             ++reviewed;
         } else {
             assert(state == NO_REQUEST && job->target < BACKUP_COUNT);
@@ -275,7 +277,7 @@ const char *run_job(struct job *job) {
         assert(reviewed && job->sha[31] == 217 && (job->file || state == RUNNING));
         restored += job->restore;
         saved_target = job->target;
-        if (job->target == BACKUP_SPL) spl = spl == BOOT_CUSTOM ? BOOT_STOCK : BOOT_CUSTOM;
+        if (job->target == BACKUP_SPL) spl = job->spl_target;
         if (job->target == BACKUP_USERDATA) interrupted_data = 0;
         if (job->target == BACKUP_RECOVERY) interrupted_recovery = 0;
         break;
@@ -290,7 +292,7 @@ const char *run_job(struct job *job) {
         return NULL;
     case CHANGE_SPL:
         assert(job->installed == spl && state == NO_REQUEST);
-        spl = spl == BOOT_CUSTOM ? BOOT_STOCK : BOOT_CUSTOM;
+        spl = boot_custom(spl) ? BOOT_JUL_STOCK : BOOT_JUL_CUSTOM;
         ++writes;
         return NULL;
     }
@@ -323,7 +325,7 @@ static void error_screen(const char *name, const char *keys, enum operation op, 
 /* Optional QEMU review pass. The RAM diagnostic runs only the assertions. */
 static void review_menus(void) {
     unsafe = 0;
-    spl = BOOT_STOCK;
+    spl = BOOT_JUL_STOCK;
     screen("advanced", NO_REQUEST, "uup");
     screen("advanced-mount", NO_REQUEST, "uupd");
     screen("advanced-eject", NO_REQUEST, "uupdd");
@@ -550,25 +552,25 @@ int main(int argc, char **argv) {
     /* About -> Back restores the same Advanced selection, not the home screen. */
     drive(NO_REQUEST, "uupuu[pp]pTpdp");
     assert(!writes && !rebooted && !saved && !reviewed);
-    spl = BOOT_STOCK;
+    spl = BOOT_JUL_STOCK;
     drive(NO_REQUEST, "dddpp"); /* Cancel the explanation. */
-    assert(!writes && spl == BOOT_STOCK);
+    assert(!writes && spl == BOOT_JUL_STOCK);
     drive(NO_REQUEST, "dddpdpp"); /* Continue, then default Cancel at the write warning. */
-    assert(!writes && spl == BOOT_STOCK);
+    assert(!writes && spl == BOOT_JUL_STOCK);
     drive(NO_REQUEST, "dddPpdpSdp");
-    assert(writes == 1 && spl == BOOT_CUSTOM && !rebooted);
+    assert(writes == 1 && spl == BOOT_JUL_CUSTOM && !rebooted);
     drive(NO_REQUEST, "dddpp");
-    assert(!writes && spl == BOOT_CUSTOM);
+    assert(!writes && spl == BOOT_JUL_CUSTOM);
     expected_path = "backup/SPL/2026-12-22T09-54-00Z.bin";
     drive(NO_REQUEST, "ddpddppp");
-    assert(!writes && reviewed && spl == BOOT_CUSTOM);
+    assert(!writes && reviewed && spl == BOOT_JUL_CUSTOM);
     drive(NO_REQUEST, "ddpddppdp");
-    assert(writes == 1 && restored && spl == BOOT_STOCK);
+    assert(writes == 1 && restored && spl == BOOT_JUL_STOCK);
     drive(NO_REQUEST, "ddpddppdp");
-    assert(writes == 1 && restored && spl == BOOT_CUSTOM);
+    assert(writes == 1 && restored && spl == BOOT_JUL_CUSTOM);
     expected_path = NULL;
     drive(NO_REQUEST, "uupdddpdp");
-    assert(writes == 1 && spl == BOOT_STOCK);
+    assert(writes == 1 && spl == BOOT_JUL_STOCK);
     drive(READY, "");
     assert(writes == 1 && !reviewed && rebooted);
     injected = 1;

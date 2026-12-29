@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* DISC 2.73, Dec 19 2025 SPL only. Replaces 0xb2403940..0xb2403a0b.
+/* DISC Dec 19 2025 and Jul 24 2026 SPLs. Replaces 0xb2403940..0xb2403a0b.
  * Enter after stock SFC init, inside the selector's 0xa0-byte frame. The
  * original caller runs through the cached alias; jumps stay in that alias.
  * Use the original table, NAND reader, uImage loader and command lines. */

@@ -58,7 +58,7 @@ def select_asset(release):
 
 
 def verify_spl(path):
-    # The selector calls absolute addresses in one reviewed factory build.
+    # The selector calls absolute addresses shared by the two reviewed builds.
     # Only an exact full partition can establish both pre- and post-patch IDs.
     stock = factory.read_stock(path)
     factory.patch(stock, factory.SELECTOR.read_bytes())
@@ -114,8 +114,11 @@ def extract(archive, work, tag):
         component, kind, image = extra[0]
         boot = work / component / image['img_name']
         verify_spl(boot)
-        boot.replace(work / OTA_SPL.name)
-        spl_source = f'ota/{component}/{kind}'
+        # A previous OTA can supply a legitimate old SPL, but it can never
+        # replace the newer rescue payload.
+        if digest(boot) == factory.JUL.stock:
+            boot.replace(work / OTA_SPL.name)
+            spl_source = f'ota/{component}/{kind}'
     return rootfs, dict(recovery_version=recovery, stock_sha=rec['rootfs']['img_sha256'].lower(),
                         kernel_sha=rec['kernel']['img_sha256'].lower(), spl_source=spl_source,
                         main_kernel_sha=main['kernel']['img_sha256'].lower(),
@@ -140,7 +143,7 @@ def prepare(release, archive=BUILD / 'ota.zip'):
                   (work / MAIN_KERNEL.name, MAIN_KERNEL, info['main_kernel_sha']),
                   (work / MAIN_ROOT.name, MAIN_ROOT, info['main_root_sha'])]
         if info['spl_source'].startswith('ota/'):
-            inputs.append((work / OTA_SPL.name, OTA_SPL, factory.STOCK_SHA))
+            inputs.append((work / OTA_SPL.name, OTA_SPL, factory.JUL.stock))
         for src, dst, expected in inputs:
             if not dst.exists() or digest(dst) != expected:
                 src.replace(dst)

@@ -84,6 +84,12 @@ static int erased(const u32 *data, u32 words) {
     return 1;
 }
 
+static int interrupted_boot(const u8 *digest) {
+    for (unsigned i = 0; i < sizeof interrupted / sizeof *interrupted; ++i)
+        if (same(digest, interrupted[i], 32)) return 1;
+    return 0;
+}
+
 static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
 #ifdef RESCUE_MAINOS
     if (index < MAIN_INDEX || index >= MAIN_INDEX + MAIN_COUNT) return BAD_REQUEST;
@@ -93,25 +99,25 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
     u32 block = KERNEL_START + index;
 #endif
     if (index != APPROVAL->index || ~index != APPROVAL->inverse) return BAD_REQUEST;
-    if (chip->id == DISC_KERNEL_ONLY_ID) return CHIP;
     if (M->flag != APPROVAL->flag) return CHANGED;
     if (same(APPROVAL->before, APPROVAL->after, 32) || !matches(INCOMING, APPROVAL->after))
         return RECOVERY_DATA;
     int boot = index == BOOT_INDEX;
-    if (boot && (!same(APPROVAL->after, stock_block, 32) ||
+    /* Only July stock supports every probe ID, including E5B2. */
+    if (boot && (!same(APPROVAL->after, jul_stock_block, 32) ||
                  !same(APPROVAL->before, APPROVAL->boot, 32))) return RESCUE_BOOT;
 
-    /* Bind every erase to the preflighted physical block zero. The host
-     * validates a torn SPL against the two known page streams and hashes
-     * a complete known kernel. Recheck that immutable anchor on the player. */
+    /* Bind every erase to the preflighted physical block zero. For an
+     * interrupted program the host verifies a complete known kernel.
+     * Recheck its immutable first block before lifting protection. */
     int err = read_boot(chip, BOOT_DATA, boot ? BOOT_BLOCKS : 1);
     if (err) return err;
     if (!matches(BOOT_DATA, APPROVAL->boot)) return RESCUE_BOOT;
     if (boot && !erased(BOOT_DATA + BLOCK / 4, (BOOT_BLOCKS - 1) * (BLOCK / 4)))
         return RESCUE_BOOT;
-    if (!same(APPROVAL->boot, stock_block, 32) && !same(APPROVAL->boot, custom_block, 32)) {
-        /* An interrupted approved program ends before the layout page.
-         * Never substitute an alternative partition table. */
+    if (!same(APPROVAL->boot, jul_stock_block, 32) && !same(APPROVAL->boot, jul_custom_block, 32) &&
+        !same(APPROVAL->boot, dec_stock_block, 32) && !same(APPROVAL->boot, dec_custom_block, 32)) {
+        if (!interrupted_boot(APPROVAL->boot)) return RESCUE_BOOT;
         if (!erased(BOOT_DATA + 0x5800 / 4, (BLOCK - 0x5800) / 4)) return LAYOUT;
         u32 slot = APPROVAL->identity_slot;
         if (slot != MAIN && slot != RECOVERY) return RESCUE_MAIN;
@@ -182,7 +188,7 @@ static int rescue_io(const struct chip *chip, u32 protection) {
     }
 #ifdef READ_RESCUE
     if (M->command == RESCUE_REBOOT) {
-        if (M->expected != M->flag || chip->id == DISC_KERNEL_ONLY_ID) return CHANGED;
+        if (M->expected != M->flag) return CHANGED;
         return rescue_reboot();
     }
     if (M->command == RESCUE_SCAN) return rescue_scan(chip, M->expected);

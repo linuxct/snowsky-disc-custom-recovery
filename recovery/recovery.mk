@@ -185,7 +185,7 @@ $(R)/sample.squashfs $(R)/sample-recovery.squashfs: recovery/recovery.mk
 # whole-partition identity and simulated erase/program fault injection.
 recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-recovery.squashfs
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
-	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)")
+	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)") $(if $(SPL_STOCK_DEC),"$(SPL_STOCK_DEC)")
 	bash tests/test_mount_ubifs.sh
 
 .PHONY: rescue-kit

@@ -155,14 +155,14 @@ static const char *restore_partition(struct job *job) {
     if (!err) {
         switch (job->target) {
         case BACKUP_SPL: {
-            enum boot_image live;
-            err = spl_check_copy(&img, &live);
-            if (!err && ((!strcmp(job->file, "stock-spl.bin") && live != BOOT_CUSTOM) ||
-                         (!strcmp(job->file, "custom-spl.bin") && live != BOOT_STOCK)))
+            if (apply) {
+                err = spl_restore(&img, job->installed);
+                break;
+            }
+            err = spl_check_copy(&img, &job->installed, &job->spl_target);
+            if (!err && ((!strcmp(job->file, "stock-spl.bin") && !boot_stock(job->spl_target)) ||
+                         (!strcmp(job->file, "custom-spl.bin") && !boot_custom(job->spl_target))))
                 err = "Wrong SPL backup";
-            if (!err && apply && live != job->installed) err = "SPL changed since approval";
-            if (!err && apply) err = spl_restore(&img);
-            if (!err) job->installed = live;
             break;
         }
         case BACKUP_RECOVERY: err = apply ? recovery_restore(&img) : recovery_check(&img); break;
@@ -189,8 +189,8 @@ const char *run_job(struct job *job) {
     if (job->op == CHECK_SPL) {
         (void)mount_log(); /* A read-only check can still run without an SD card. */
         err = spl_review(&job->installed);
-        if (!err && job->restore && job->installed == BOOT_CUSTOM)
-            err = spl_review_backup(job->sha, job->rescue);
+        if (!err && job->restore && boot_custom(job->installed))
+            err = spl_review_backup(job->installed, job->sha, job->rescue);
     } else if (job->op == AUTO) err = os_auto(mount_log);
     else if (!(err = mount_log())) {
         if (restoring && job->target != BACKUP_MAIN) err = restore_partition(job);

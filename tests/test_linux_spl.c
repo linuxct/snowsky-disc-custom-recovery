@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* No device access. Optional argument: original 2.73 boot_*.bin for the
- * complete install/restore and interrupted-write cases, never a flash node. */
+/* No device access. Pass either factory mtd0 dump for transactions,
+ * or July then December to exercise upgrades and downgrade refusals. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
@@ -37,6 +37,7 @@ static char partitions[] =
     "mtd6: 00100000 00020000 \"mac\"\n"
     "mtd7: 05300000 00020000 \"userdata\"\n";
 static unsigned char chip[2 << 20], original[sizeof chip];
+static enum boot_image fixture_stock = BOOT_DEC_STOCK, fixture_custom = BOOT_DEC_CUSTOM;
 static enum install_state request;
 static enum fault {
     NONE, MOVED, WRONG_NODE, WRONG_PAGE, BAD_MAP, MARKER, SHORT_READ, CORRECTED, FAILED,
@@ -189,41 +190,44 @@ static void reset(enum fault which) {
 }
 
 static void gates(void) {
+    enum nand_support support;
     memcpy(boot, "123456789", 9);
     assert(crc7(0, 9) == 0x75);
-    assert(!check_nand_profile(64, 1));
+    assert(!check_nand_profile(64, &support) && support == BOTH_REVISIONS);
     probe = PROBE PROBE;
-    assert(!check_nand_profile(64, 1));
-    assert(check_nand_profile(128, 1));
+    assert(!check_nand_profile(64, &support) && support == BOTH_REVISIONS);
+    assert(check_nand_profile(128, &support));
     strength = "3\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     strength = "7\n";
     probe = PROBE "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "!message\n<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x52\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xff, id_device = 0xff\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0x0b, id_device = 0x12 extra\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "<14>userspace: Found Supported device, id_manufactory = 0xc8, id_device = 0x92\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xc8, id_device = 0x92";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     probe = "";
     strength = NULL;
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     strength = "1\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     strength = "7\n3\n";
-    assert(spl_apply(BOOT_STOCK) && !reads && !erases);
+    assert(spl_apply(fixture_stock) && !reads && !erases);
     strength = "0\n";
-    assert(!check_nand_profile(64, 1) && check_nand_profile(128, 1));
+    assert(!check_nand_profile(64, &support) && check_nand_profile(128, &support));
     strength = "3\n";
-    assert(!check_nand_profile(64, 1) && !check_nand_profile(128, 1));
+    assert(!check_nand_profile(64, &support) && !check_nand_profile(128, &support));
     strength = "7\n";
-    assert(!check_nand_profile(64, 1) && check_nand_profile(32, 1));
-    assert(!check_nand_profile(128, 0) && check_nand_profile(128, 1));
+    assert(!check_nand_profile(64, &support) && check_nand_profile(32, &support));
+    assert(!check_nand_profile(128, &support) && support == POSSIBLY_JULY_ONLY);
+    assert(transition(BOOT_DEC_STOCK, BOOT_DEC_CUSTOM, support));
+    assert(!transition(BOOT_JUL_STOCK, BOOT_JUL_CUSTOM, support));
     probe = "<6>early probe already rotated out\n";
     assert(layout_matches());
     char *name = strstr(partitions, "uboot");
@@ -232,17 +236,17 @@ static void gates(void) {
     *name = 'u';
     assert(spl_apply(BOOT_UNKNOWN));
     for (request = READY; request <= CHECKING; ++request) {
-        assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+        assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
     }
     for (enum fault f = MOVED; f <= FAILED; ++f) {
         reset(f);
-        enum boot_image live = BOOT_CUSTOM;
+        enum boot_image live = fixture_custom;
         assert(spl_review(&live) && live == BOOT_UNKNOWN);
-        assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+        assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
     }
     reset(NONE);
     chip[sizeof chip - 1] ^= 1;
-    assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+    assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
 }
 
 static void create(const char *path, const void *buf, size_t size) {
@@ -251,20 +255,20 @@ static void create(const char *path, const void *buf, size_t size) {
 }
 
 static void invalid_copies(void) {
-    enum boot_image live;
+    enum boot_image live, target;
     unsigned char sha[SHA_LEN];
     char path[BACKUP_PATH];
     struct image img;
     assert(!symlink("absent", LEGACY_STOCK));
-    assert(spl_review_backup(sha, path) && !unlink(LEGACY_STOCK));
+    assert(spl_review_backup(fixture_custom, sha, path) && !unlink(LEGACY_STOCK));
     reset(NONE);
     chip[sizeof chip - 1] ^= 1;
     for (size_t size = sizeof chip - 1; size <= sizeof chip; ++size) {
         create(LEGACY_STOCK, chip, size);
         assert(!image_open(&img, LEGACY_STOCK, sizeof chip));
-        assert(spl_check_copy(&img, &live) && live == BOOT_UNKNOWN);
-        assert(spl_restore(&img) && !reads && !erases && !spl_unsafe());
-        assert(!close(img.fd) && spl_review_backup(sha, path));
+        assert(spl_check_copy(&img, &live, &target) && live == BOOT_UNKNOWN && target == BOOT_UNKNOWN);
+        assert(spl_restore(&img, fixture_stock) && !reads && !erases && !spl_unsafe());
+        assert(!close(img.fd) && spl_review_backup(fixture_custom, sha, path));
         assert(!unlink(LEGACY_STOCK));
     }
 }
@@ -279,7 +283,7 @@ static void remove_companion(const char *path) {
 static void remove_stock(void) {
     char path[BACKUP_PATH];
     unsigned char sha[SHA_LEN];
-    assert(!spl_review_backup(sha, path));
+    assert(!spl_review_backup(fixture_custom, sha, path));
     remove_companion(path);
     assert(!unlink(path));
 }
@@ -312,15 +316,15 @@ static void variants(void) {
             probe = line;
             reset(NONE);
             enum boot_image live;
-            assert(!spl_review(&live) && live == BOOT_STOCK);
-            if (id == 0xe5b2) {
-                assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+            assert(!spl_review(&live) && live == fixture_stock);
+            if (id == 0xe5b2 && fixture_stock == BOOT_DEC_STOCK) {
+                assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
                 continue;
             }
-            assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
-            assert(!spl_review(&live) && live == BOOT_CUSTOM);
+            assert(!spl_apply(fixture_stock) && erases == 1 && !spl_unsafe());
+            assert(!spl_review(&live) && live == fixture_custom);
             erases = 0;
-            assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
+            assert(!spl_apply(fixture_custom) && erases == 1 && !spl_unsafe());
             assert(!memcmp(chip, original, sizeof chip));
             remove_stock();
         }
@@ -333,38 +337,38 @@ static void variants(void) {
 
 static void transactions(void) {
     reset(NONE);
-    enum boot_image live;
-    assert(!spl_review(&live) && live == BOOT_STOCK);
-    assert(spl_apply(BOOT_CUSTOM) && !erases);
+    enum boot_image live, target;
+    assert(!spl_review(&live) && live == fixture_stock);
+    assert(spl_apply(fixture_custom) && !erases);
     unsigned char sha[SHA_LEN], verified[SHA_LEN];
     char stock[BACKUP_PATH], custom[BACKUP_PATH];
     struct image img;
-    assert(spl_review_backup(sha, stock));
+    assert(spl_review_backup(fixture_custom, sha, stock));
     create(LEGACY_STOCK, "keep", 4);
     create(LEGACY_CUSTOM, "keep", 4);
-    assert(!spl_backup(&live, sha) && live == BOOT_STOCK && !erases);
-    assert(!spl_review_backup(verified, stock) && !memcmp(sha, verified, SHA_LEN));
+    assert(!spl_backup(&live, sha) && live == fixture_stock && !erases);
+    assert(!spl_review_backup(fixture_custom, verified, stock) && !memcmp(sha, verified, SHA_LEN));
     assert(!spl_backup(&live, sha));
     remove_stock();
     remove_stock();
-    assert(spl_review_backup(sha, stock));
+    assert(spl_review_backup(fixture_custom, sha, stock));
     for (enum fault f = SYNC; f <= SOURCE_CHANGED; ++f) {
         reset(f);
-        assert(spl_apply(BOOT_STOCK) && !erases && !spl_unsafe());
+        assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
         remove_stock();
     }
     reset(NONE);
     probe = NULL; /* Restricted kernel log: rely on the live MTD profile. */
-    assert(!spl_apply(BOOT_STOCK) && erases == 1 && !spl_unsafe());
-    assert(!spl_review_backup(sha, stock) && !memcmp(sha, verified, SHA_LEN));
+    assert(!spl_apply(fixture_stock) && erases == 1 && !spl_unsafe());
+    assert(!spl_review_backup(fixture_custom, sha, stock) && !memcmp(sha, verified, SHA_LEN));
     probe = PROBE PROBE; /* Matching re-probe on resume is not a conflict. */
-    assert(!spl_review(&live) && live == BOOT_CUSTOM);
-    assert(spl_apply(BOOT_STOCK) && erases == 1);
-    assert(!spl_backup(&live, sha) && live == BOOT_CUSTOM && memcmp(sha, verified, SHA_LEN));
-    assert(!backup_find(BACKUP_SPL, ".bin", CUSTOM_BOOT_SHA, custom));
+    assert(!spl_review(&live) && live == fixture_custom);
+    assert(spl_apply(fixture_stock) && erases == 1);
+    assert(!spl_backup(&live, sha) && live == fixture_custom && memcmp(sha, verified, SHA_LEN));
+    assert(!backup_find(BACKUP_SPL, ".bin", spl_pins[fixture_custom].sha, custom));
     assert(!backup_open(&img, BACKUP_SPL, custom));
-    assert(spl_check_copy(&img, &live) && live == BOOT_CUSTOM);
-    assert(spl_restore(&img) && erases == 1 && !close(img.fd));
+    assert(spl_check_copy(&img, &live, &target) && live == fixture_custom && target == live);
+    assert(spl_restore(&img, live) && erases == 1 && !close(img.fd));
     check_preserved(LEGACY_STOCK);
     check_preserved(LEGACY_CUSTOM);
 
@@ -373,87 +377,172 @@ static void transactions(void) {
     char path[BACKUP_PATH];
     assert(!rename(stock, "saved") && !rename(custom, stock));
     assert(backup_open(&img, BACKUP_SPL, stock));
-    assert(spl_review_backup(sha, path) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(spl_review_backup(fixture_custom, sha, path) && spl_apply(fixture_custom) && erases == 1);
     assert(!rename(stock, LEGACY_STOCK));
-    assert(spl_review_backup(sha, path) && spl_apply(BOOT_CUSTOM) && erases == 1);
+    assert(spl_review_backup(fixture_custom, sha, path) && spl_apply(fixture_custom) && erases == 1);
     assert(!rename(LEGACY_STOCK, custom) && !rename("saved", stock));
 
     /* Even an already open, approved file can change in place. Check
      * both the selector and an unprogrammed block before any erase. */
     assert(!backup_open(&img, BACKUP_SPL, stock));
-    assert(!spl_check_copy(&img, &live) && live == BOOT_CUSTOM);
+    assert(!spl_check_copy(&img, &live, &target) && live == fixture_custom && target == fixture_stock);
     int fd = open(stock, O_WRONLY);
     assert(fd >= 0 && pwrite(fd, chip, BLOCK_SIZE_BYTES, 0) == BLOCK_SIZE_BYTES);
-    assert(spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(spl_restore(&img, live) && erases == 1 && !spl_unsafe());
     assert(pwrite(fd, original, BLOCK_SIZE_BYTES, 0) == BLOCK_SIZE_BYTES);
     size_t last = sizeof chip - 1;
     unsigned char bad = original[last] ^ 1;
     assert(pwrite(fd, &bad, 1, last) == 1);
-    assert(spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(spl_restore(&img, live) && erases == 1 && !spl_unsafe());
     assert(pwrite(fd, original + last, 1, last) == 1 && !close(fd));
     erases = 0;
-    assert(!spl_restore(&img) && erases == 1 && !spl_unsafe());
+    assert(!spl_restore(&img, live) && erases == 1 && !spl_unsafe());
     assert(!memcmp(original, chip, sizeof chip));
-    assert(spl_check_copy(&img, &live) && live == BOOT_STOCK);
-    assert(spl_restore(&img) && erases == 1 && !close(img.fd));
+    assert(spl_check_copy(&img, &live, &target) && live == fixture_stock && target == live);
+    assert(spl_restore(&img, live) && erases == 1 && !close(img.fd));
     remove_stock();
 
     /* Restoring custom, like the installer, needs a durable stock rescue. */
     assert(!backup_open(&img, BACKUP_SPL, custom));
     reset(SYNC);
-    assert(!spl_check_copy(&img, &live) && live == BOOT_STOCK);
-    assert(spl_restore(&img) && !erases && !spl_unsafe());
+    assert(!spl_check_copy(&img, &live, &target) && live == fixture_stock && target == fixture_custom);
+    assert(spl_restore(&img, live) && !erases && !spl_unsafe());
     remove_stock();
     reset(NONE);
-    assert(!spl_restore(&img) && erases == 1 && !spl_unsafe() && !close(img.fd));
-    assert(!spl_review_backup(sha, stock) && !memcmp(sha, verified, SHA_LEN));
+    assert(!spl_restore(&img, live) && erases == 1 && !spl_unsafe() && !close(img.fd));
+    assert(!spl_review_backup(fixture_custom, sha, stock) && !memcmp(sha, verified, SHA_LEN));
     erases = 0;
-    assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
+    assert(!spl_apply(fixture_custom) && erases == 1 && !spl_unsafe());
     assert(!memcmp(original, chip, sizeof chip));
 
     /* Legacy files stay selectable but are not new backup destinations. */
     assert(!rename(stock, LEGACY_STOCK) && !rename(custom, LEGACY_CUSTOM));
     remove_companion(stock);
     remove_companion(custom);
-    assert(!spl_review_backup(sha, stock) && !strcmp(stock, LEGACY_STOCK));
+    assert(!spl_review_backup(fixture_custom, sha, stock) && !strcmp(stock, LEGACY_STOCK));
     assert(!backup_open(&img, BACKUP_SPL, LEGACY_CUSTOM));
     reset(NONE);
-    assert(!spl_check_copy(&img, &live) && live == BOOT_STOCK);
-    assert(!spl_restore(&img) && erases == 1 && !close(img.fd));
+    assert(!spl_check_copy(&img, &live, &target) && live == fixture_stock && target == fixture_custom);
+    assert(!spl_restore(&img, live) && erases == 1 && !close(img.fd));
     remove_stock();
     erases = 0;
-    assert(!spl_apply(BOOT_CUSTOM) && erases == 1 && !spl_unsafe());
+    assert(!spl_apply(fixture_custom) && erases == 1 && !spl_unsafe());
     assert(!memcmp(original, chip, sizeof chip));
     assert(!unlink(LEGACY_CUSTOM) && !unlink(LEGACY_STOCK));
     for (enum fault f = ERASE; f <= VERIFY_ECC; ++f) {
         reset(f);
-        assert(spl_apply(BOOT_STOCK) && erases == 1 && spl_unsafe());
+        assert(spl_apply(fixture_stock) && erases == 1 && spl_unsafe());
         if (f == SHORT_PROGRAM) assert(programs == 1);
         if (f == ERASE) assert(!programs);
-        assert(spl_apply(BOOT_STOCK) && erases == 1 && spl_unsafe());
+        assert(spl_apply(fixture_stock) && erases == 1 && spl_unsafe());
         assert(!unlink(GUARD)); /* Simulate a fresh boot for the next case. */
         remove_stock();
     }
     assert(!rmdir("backup/SPL") && !rmdir("backup"));
 }
 
-int main(int argc, char **argv) {
-    assert(argc == 1 || argc == 2);
-    if (argc == 2) {
-        struct stat st;
-        assert(!lstat(argv[1], &st) && S_ISREG(st.st_mode) && st.st_size == sizeof original);
-        int fd = open(argv[1], O_RDONLY | O_NOFOLLOW);
-        assert(fd >= 0 && read(fd, original, sizeof original) == sizeof original && !close(fd));
+static enum boot_image capture(const char *path, unsigned char *data) {
+    struct stat st;
+    assert(!lstat(path, &st) && S_ISREG(st.st_mode) && st.st_size == sizeof chip);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    assert(fd >= 0 && read(fd, data, sizeof chip) == sizeof chip && !close(fd));
+    unsigned char sha[SHA_LEN];
+    assert(!hash_block(data, sizeof chip, sha));
+    return pinned(sha);
+}
+
+static void upgrades(const unsigned char *dec) {
+    unsigned char sha[SHA_LEN];
+    char path[BACKUP_PATH], july[BACKUP_PATH], december[BACKUP_PATH];
+    enum boot_image live, target;
+    /* Preserve an older July rescue next to newer December backups. */
+    reset(NONE);
+    assert(!spl_apply(BOOT_JUL_STOCK));
+    assert(!spl_review_backup(BOOT_JUL_CUSTOM, sha, july));
+    create(LEGACY_CUSTOM, chip, sizeof chip);
+    struct image jul[2], old[2];
+    assert(!backup_open(&jul[0], BACKUP_SPL, july));
+    assert(!backup_open(&jul[1], BACKUP_SPL, LEGACY_CUSTOM));
+    reset(NONE);
+    memcpy(chip, dec, sizeof chip);
+    assert(!spl_apply(BOOT_DEC_STOCK));
+    assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, december));
+    assert(!backup_open(&old[0], BACKUP_SPL, december));
+    assert(!spl_backup(&live, sha) && live == BOOT_DEC_CUSTOM);
+    char custom[BACKUP_PATH];
+    assert(!backup_find(BACKUP_SPL, ".bin", spl_pins[live].sha, custom));
+    assert(!backup_open(&old[1], BACKUP_SPL, custom));
+
+    for (unsigned source = 0; source < 2; ++source) {
+        enum boot_image from = source ? BOOT_DEC_CUSTOM : BOOT_DEC_STOCK;
+        for (unsigned dest = 0; dest < 2; ++dest) {
+            enum boot_image to = dest ? BOOT_JUL_CUSTOM : BOOT_JUL_STOCK;
+            reset(NONE);
+            assert(pread(old[source].fd, chip, sizeof chip, 0) == sizeof chip);
+            assert(!spl_check_copy(&jul[dest], &live, &target) && live == from && target == to);
+            assert(!spl_restore(&jul[dest], live) && erases == 1 && !spl_unsafe());
+            assert(!spl_review(&live) && live == to);
+            assert(spl_check_copy(&old[source], &live, &target) && live == to && target == from);
+            assert(spl_restore(&old[source], live) && erases == 1 && !spl_unsafe());
+            assert(!spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && !strcmp(path, july));
+            if (!source) {
+                assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, path) && strcmp(path, december));
+                remove_companion(path);
+                assert(!unlink(path));
+            }
+        }
     }
+
+    /* No same-kind substitution after approval. */
+    reset(NONE);
+    assert(spl_apply(BOOT_DEC_STOCK) && !erases);
+    assert(spl_restore(&jul[1], BOOT_DEC_STOCK) && !erases);
+    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xe5, id_device = 0xb2\n";
+    spare_bytes = 128;
+    assert(pread(old[1].fd, chip, sizeof chip, 0) == sizeof chip);
+    assert(spl_apply(BOOT_DEC_CUSTOM) && !erases);
+    assert(spl_check_copy(&jul[1], &live, &target) && spl_restore(&jul[1], live) && !erases);
+    assert(!spl_check_copy(&jul[0], &live, &target) && !spl_restore(&jul[0], live));
+    assert(erases == 1 && !memcmp(chip, original, sizeof chip));
+    probe = PROBE;
+    spare_bytes = 64;
+
+    /* With July stock removed, even a genuine December legacy backup
+     * must never be selected for automatic unpatching. */
+    assert(!close(jul[0].fd) && !close(old[0].fd) && !close(old[1].fd));
+    remove_stock();
+    reset(NONE);
+    assert(pread(jul[1].fd, chip, sizeof chip, 0) == sizeof chip && !close(jul[1].fd));
+    assert(spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && spl_apply(BOOT_JUL_CUSTOM) && !erases);
+    assert(!rename(december, LEGACY_STOCK));
+    assert(spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && spl_apply(BOOT_JUL_CUSTOM) && !erases);
+    assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, path) && !strcmp(path, LEGACY_STOCK));
+    remove_companion(december);
+    remove_companion(custom);
+    assert(!unlink(custom) && !unlink(LEGACY_STOCK) && !unlink(LEGACY_CUSTOM));
+    assert(!rmdir("backup/SPL") && !rmdir("backup"));
+}
+
+int main(int argc, char **argv) {
+    assert(argc >= 1 && argc <= 3);
+    static unsigned char december[sizeof chip];
+    if (argc >= 2) {
+        fixture_stock = capture(argv[1], original);
+        assert(boot_stock(fixture_stock));
+        fixture_custom = fixture_stock == BOOT_DEC_STOCK ? BOOT_DEC_CUSTOM : BOOT_JUL_CUSTOM;
+    }
+    if (argc == 3)
+        assert(fixture_stock == BOOT_JUL_STOCK && capture(argv[2], december) == BOOT_DEC_STOCK);
     char dir[] = "/tmp/disc-spl.XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     gates();
     invalid_copies();
-    if (argc == 2) {
+    if (argc >= 2) {
         variants();
         transactions();
     }
+    if (argc == 3) upgrades(december);
     assert(!chdir("/") && !rmdir(dir));
-    puts(argc == 2 ? "Linux SPL guards and transactions passed" : "Linux SPL guards passed (no capture)");
+    puts(argc >= 2 ? "Linux SPL guards and transactions passed" : "Linux SPL guards passed (no capture)");
     return 0;
 }

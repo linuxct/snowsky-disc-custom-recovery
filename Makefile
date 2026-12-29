@@ -30,7 +30,7 @@ $(SPL_DIR)/sha256.h: SHA := dacea07a729f4114fb1078284ec7f3e37bb60d920ee9273468d9
 $(SPL_DIR)/sha256.c: SHA := 1b7b474fbb8c34fe875b9f4e49e1aee5452d933d2b874ed7ce3fd35dbd2144ac
 $(SPL_DRIVER) $(SPL_HASH): Makefile
 	mkdir -p $(@D)
-	curl -fsSL https://raw.githubusercontent.com/olegantonyan/discfw/$(SPL_REV)/flasher-app/writer/$(@F) -o $@
+	curl --retry 4 -fsSL https://raw.githubusercontent.com/olegantonyan/discfw/$(SPL_REV)/flasher-app/writer/$(@F) -o $@
 	echo '$(SHA)  $@' | sha256sum -c -
 
 # nand_program supplies the column in ARG0; the upstream PROGRAM LOAD
@@ -45,7 +45,11 @@ $(SPL_DIR)/boot-auto.bin: SPL_VARIANT := -DBOOT_AUTO
 $(SPL_DIR)/boot-auto.bin: $(SPL_HASH)
 $(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h spl/kernels.h
 CUSTOM_SPL_IMAGES := $(SPL_DIR)/check-spl.bin $(SPL_DIR)/install-custom-spl.bin
-$(CUSTOM_SPL_IMAGES): spl/boot-block.h
+$(SPL_DIR)/boot-identities.h: spl/identities.py spl/interrupted.py spl/factory.py
+	mkdir -p $(@D)
+	python3 $< > $@.tmp && mv $@.tmp $@
+
+$(CUSTOM_SPL_IMAGES): spl/boot-block.h $(SPL_DIR)/boot-identities.h
 $(SPL_DIR)/check-spl.bin: SPL_VARIANT := -DCHECK_SPL
 $(SPL_DIR)/install-custom-spl.bin: SPL_VARIANT := -DINSTALL_CUSTOM_SPL
 $(SPL_DIR)/install-custom-spl.bin: spl/custom-spl-patch.S $(SPL_HASH)
@@ -72,21 +76,21 @@ $(RESCUE_USB): spl/recovery-usb.h spl/rescue-usb.h
 $(SPL_DIR)/rescue-read.bin: SPL_VARIANT := -DREAD_RESCUE
 $(SPL_DIR)/rescue-write.bin: SPL_VARIANT := -DWRITE_RESCUE
 $(SPL_DIR)/rescue-main.bin: SPL_VARIANT := -DWRITE_RESCUE -DRESCUE_MAINOS
-$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_HASH)
+$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_DIR)/boot-identities.h $(SPL_HASH)
 rescue-probes: $(RESCUE_USB)
-rescue-test: rescue-probes
+rescue-test: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
 	$(SPL_PYTHON) tests/test_rescue.py
 
 # Build separate installer and stock rescue profiles from the same WebUSB engine.
 # The Pages job supplies web-releases.json, web-sdcr.json and web-sdcr.sha.
-WEB_REV := 040b8a94bb36d3fc5a6b62822f2b6d5cc818dc6a
+WEB_REV := 83d1e317ca375c7cce6f39df9e44f7378adca276
 WEB_TAR := .build/x2000-$(WEB_REV).tar.gz
 $(WEB_TAR):
 	mkdir -p $(@D)
-	curl -fsSL --max-filesize 2097152 https://codeload.github.com/linuxct/ingenic-x2000-web-flasher/tar.gz/$(WEB_REV) -o $@
+	curl --retry 4 -fsSL --max-filesize 2097152 https://codeload.github.com/linuxct/ingenic-x2000-web-flasher/tar.gz/$(WEB_REV) -o $@
 
 rescue-web: rescue-probes $(SPL_DIR)/custom-spl-patch.bin $(WEB_TAR)
-	echo '3a71dcdfda7f3a1acada5ea394391f1527b382e9aee4660cabe0bc684774d88d  $(WEB_TAR)' | sha256sum -c -
+	echo '566a4463f16cee12bb64c2fe6a03cdd6671c01f7a8ae7b65488c80d562bc55e4  $(WEB_TAR)' | sha256sum -c -
 	$(OTA_PYTHON) web_rescue.py "$(SPL_REV)" .build/web-releases.json "$(WEB_REV)"
 
 $(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
@@ -112,15 +116,19 @@ $(SPL_DIR)/factory-usb.bin: spl/factory-start.S spl/factory-usb.c spl/factory-us
 
 factory-test: $(SPL_DIR)/custom-spl-patch.bin $(SPL_DIR)/factory-usb.bin
 	$(SPL_PYTHON) tests/test_factory.py
+ifdef SPL_STOCK_DEC
+	SPL_STOCK="$(SPL_STOCK_DEC)" $(SPL_PYTHON) tests/test_factory.py
+endif
 
 custom-spl-test: $(CUSTOM_SPL_IMAGES) $(SPL_DIR)/custom-spl-patch.bin
+	$(SPL_PYTHON) tests/test_stock.py
 	$(SPL_PYTHON) tests/test_boot_block.py
 
 spl-test: $(SPL_IMAGES)
 	$(SPL_PYTHON) tests/test_spl.py
 
 .PHONY: recovery-usb-test
-recovery-usb-test: $(RECOVERY_USB) $(SPL_DIR)/check-spl.bin $(SPL_DIR)/boot-recovery.bin
+recovery-usb-test: $(RECOVERY_USB) $(SPL_DIR)/check-spl.bin $(SPL_DIR)/boot-recovery.bin $(SPL_DIR)/custom-spl-patch.bin
 	$(SPL_PYTHON) tests/test_recovery_usb.py
 
 include recovery/recovery.mk

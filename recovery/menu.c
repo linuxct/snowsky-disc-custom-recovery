@@ -165,7 +165,7 @@ static const char *select_image(int restore, enum backup_target target) {
         action = "Restore userdata";
     } else if (target == BACKUP_SPL) {
         warning = "Power loss can prevent boot";
-        action = job.installed == BOOT_STOCK ? "Restore custom SPL" : "Restore stock SPL";
+        action = boot_custom(job.spl_target) ? "Restore custom SPL" : "Restore stock SPL";
     }
     if (!confirm(title, name, warning, digest, action, CHECK_ICON)) return NULL;
     job.op = APPLY;
@@ -199,12 +199,12 @@ static void bootloader(int restore) {
     struct job job = {.op = CHECK_SPL, .restore = restore};
     const char *err = perform(&job, "Checking SPL");
     if (err) { notice("SPL unavailable", err, NULL, 1); return; }
-    if (job.installed == (restore ? BOOT_STOCK : BOOT_CUSTOM)) {
+    if (restore ? boot_stock(job.installed) : boot_custom(job.installed)) {
         if (restore) notice("No change", "Stock SPL already installed", NULL, 0);
         else custom_spl_status("No change");
         return;
     }
-    if (job.installed != (restore ? BOOT_CUSTOM : BOOT_STOCK)) {
+    if (job.installed == BOOT_UNKNOWN) {
         notice("Stopped", "Unrecognized SPL", NULL, 1);
         return;
     }

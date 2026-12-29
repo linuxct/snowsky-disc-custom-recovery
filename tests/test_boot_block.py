@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from test_spl import Board, ECC, ERASED, raw_step, run
+from test_stock import board_template, source_for
 import factory
 import stock
 
@@ -68,7 +69,8 @@ class BootBoard(Board):
 class Install(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source, = Path(os.environ['SPL_CAPTURE']).glob('boot_*.bin')
+        cls.version = factory.JUL if os.environ.get('SPL_STOCK') else factory.DEC
+        cls.source = source_for(cls.version)
         cls.stock = factory.read_stock(cls.source)
         cls.candidate = factory.patch(cls.stock, factory.SELECTOR.read_bytes())
 
@@ -80,7 +82,13 @@ class Install(unittest.TestCase):
         self.errors = self.enterContext(redirect_stderr(io.StringIO()))
         d = self.enterContext(tempfile.TemporaryDirectory())
         self.rescue = Path(d) / 'stock'
-        stock.prepare(self.source, Path(os.environ['SPL_CLONER']), self.rescue)
+        self.template = board_template(self, self.rescue.parent)
+        self.assertEqual(stock.prepare(self.source, self.template, self.rescue), self.version)
+
+    def arm_writer(self, version):
+        self.rom.install_probe('install-custom-spl')
+        self.rom.load(run.BASE + run.MESSAGE.size, bytes.fromhex(version.stock_block))
+        self.board.keys = itertools.repeat(run.PLAY)
 
     def request(self, confirmation='INSTALL CUSTOM SPL'):
         self.board.keys = itertools.chain([0] * 40, itertools.repeat(run.PLAY))
@@ -89,7 +97,7 @@ class Install(unittest.TestCase):
 
     def test_only_first_block_then_independent_read_and_skip(self):
         b = self.board
-        b.id = 0x0b12
+        b.id = 0xe5b2 if self.version == factory.JUL else 0x0b12
         b.block[:] = run.record(run.BACKUP)
         self.request()
         self.assertIn('all 2 MiB match', self.messages.getvalue())
@@ -127,17 +135,38 @@ class Install(unittest.TestCase):
                 self.assertEqual(b.reads[-1], 66)
         self.assertNotIn(0x1f, b.commands)
 
-    def test_linux_only_chip_can_read_but_not_install(self):
+    def test_december_requires_matching_nand_and_keeps_its_factory_base(self):
         b = self.board
+        source = source_for(factory.DEC)
+        original = factory.read_stock(source)
+        b.boot[:] = original
+        if self.version != factory.DEC:
+            self.rescue = self.rescue.parent / 'december'
+            stock.prepare(source, self.template, self.rescue)
         b.id = 0xe5b2
         with self.assertRaisesRegex(RuntimeError, 'factory SPL has no NAND entry'):
             self.request()
         self.assertEqual(b.reads[-1024:], list(range(1024)))
-        self.rom.install_probe('install-custom-spl')
-        b.keys = itertools.repeat(run.PLAY)
+        self.arm_writer(factory.DEC)
         result = raw_step(self.rom, run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
         self.assertIn('unsupported', run.ERRORS[result.error])
         self.assertEqual((result.chip, result.erased), (b.id, 0))
+        self.assertNotIn(0x1f, b.commands)
+        self.assertFalse(b.changes)
+        b.id = 0x0b12
+        self.request()
+        self.assertEqual(b.boot, factory.patch(original, factory.SELECTOR.read_bytes()))
+        self.assertEqual(b.changes.count((0xd8, 0)), 1)
+
+    @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'No July factory SPL')
+    def test_another_known_release_is_not_the_approved_backup(self):
+        b = self.board
+        b.boot[:] = factory.read_stock(source_for(factory.DEC))
+        with self.assertRaisesRegex(ValueError, 'differs from the live mtd0'):
+            self.request()
+        self.arm_writer(factory.JUL)
+        with self.assertRaisesRegex(RuntimeError, 'no longer stock.*erase_attempted=0'):
+            self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
         self.assertNotIn(0x1f, b.commands)
         self.assertFalse(b.changes)
 
@@ -152,7 +181,7 @@ class Install(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Pending recovery'):
             self.request()
         b.block[:] = run.record(run.MAIN)
-        path = self.rescue / 'restore-stock-block0.cfg'
+        path = self.rescue / (stock.RESTORE if self.version == factory.JUL else 'read-mtd0.cfg')
         path.write_text(path.read_text().replace('download_params=0', 'download_params=1'))
         with self.assertRaisesRegex(ValueError, 'rescue policy'):
             self.request()
@@ -163,8 +192,7 @@ class Install(unittest.TestCase):
         b = self.board
         self.rom.install_probe('check-spl')
         before = self.rom.step(run.INSPECT)
-        self.rom.install_probe('install-custom-spl')
-        b.keys = itertools.repeat(run.PLAY)
+        self.arm_writer(self.version)
         for field, value, reason in [('id', 0x1234, 'unsupported'), ('id', 0xc222, 'flag or chip changed'),
                                      ('bad_marker', 1, 'bad physical'),
                                      ('bad_marker', 64, 'bad physical'), ('block', run.record(run.RECOVERY), 'pending'),
@@ -197,8 +225,7 @@ class Install(unittest.TestCase):
 
     def test_erase_program_and_readback_failures_stop_without_retry(self):
         b = self.board
-        self.rom.install_probe('install-custom-spl')
-        b.keys = itertools.repeat(run.PLAY)
+        self.arm_writer(self.version)
         for error, writes in [('erase', 0), ('program', 4), ('readback', 10)]:
             b.changes.clear()
             b.boot[:] = self.stock

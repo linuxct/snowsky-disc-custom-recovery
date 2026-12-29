@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Package the verified DISC SPL and matching Recovery and MainOS pairs."""
+from hashlib import sha256
 import os
 from pathlib import Path
 import shutil
@@ -37,7 +38,10 @@ def stage(root, discfw):
         path = Path(os.environ['SPL_STOCK'])
     else:
         raise ValueError('OTA has no SPL: supply the verified factory image via SPL_STOCK')
-    (root / 'stock-boot.bin').write_bytes(factory.read_stock(path))
+    stock = factory.read_stock(path)
+    if factory.profile(sha256(stock).hexdigest()) != factory.JUL:
+        raise ValueError('Rescue requires the July 2026 stock SPL, not a downgrade')
+    (root / 'stock-boot.bin').write_bytes(stock)
     shutil.copyfile(STOCK, root / 'stock-recovery.squashfs')
     shutil.copyfile(STOCK_KERNEL, root / STOCK_KERNEL.name)
     for path, key in ((MAIN_KERNEL, 'main_kernel_sha'), (MAIN_ROOT, 'main_root_sha')):
@@ -55,7 +59,7 @@ def stage(root, discfw):
     for name in ('README.md', 'LICENSE', 'assets/logo.svg', 'assets/icon.svg'):
         shutil.copyfile(name, root / name)
     (root / 'spl').mkdir()
-    for name in ('run.py', 'stock.py', 'factory.py', 'nand_profiles.h'):
+    for name in ('run.py', 'stock.py', 'factory.py', 'interrupted.py', 'nand_profiles.h'):
         shutil.copyfile(Path('spl') / name, root / 'spl' / name)
     (root / BUILD / 'spl').mkdir(parents=True)
     for name in ('rescue-read.bin', 'rescue-write.bin', 'rescue-main.bin'):
@@ -74,7 +78,8 @@ def stage(root, discfw):
     (root / 'sources.txt').write_text(
         f'SDCR: https://github.com/linuxct/snowsky-disc-custom-recovery/tree/{os.getenv("GITHUB_SHA", "main")}\n'
         f'FiiO {source["tag"]}, Recovery v{source["recovery_version"]}: {source["url"]}\n'
-        f'OTA SHA-256: {source["ota_sha"]}\nFiiO boot: {source["spl_source"]}\n'
+        f'OTA SHA-256: {source["ota_sha"]}\nFiiO boot: {source["spl_source"]} ({factory.JUL.date})\n'
+        f'Factory SPL SHA-256: {factory.JUL.stock}\n'
         f'diskOS USB DDR stage (RAM only): https://github.com/b0hemia/diskos/tree/{DISKOS}/spl-src\n'
         f'discfw NAND and SHA-256: https://github.com/olegantonyan/discfw/tree/{discfw}/flasher-app/writer\n')
     files = sorted(p.relative_to(root) for p in root.rglob('*') if p.is_file())

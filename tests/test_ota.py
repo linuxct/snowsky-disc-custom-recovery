@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Exercise the archive format offline, without redistributing any FiiO bytes."""
 from hashlib import sha256
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,7 +10,7 @@ import zipfile
 
 from fiio_extract_rootfs import OTA_KEY
 from check_snowsky_ota import OtaCheckError
-from ota import MAIN_KERNEL, MAIN_ROOT, REPO, STOCK_KERNEL, extract, select_asset
+from ota import MAIN_KERNEL, MAIN_ROOT, OTA_SPL, REPO, STOCK_KERNEL, extract, select_asset
 
 
 def asset(name):
@@ -103,6 +104,19 @@ class Components(unittest.TestCase):
     def test_bad_main_chunk(self):
         with self.assertRaisesRegex(OtaCheckError, 'chunk SHA-256 mismatch'):
             self.unpack(corrupt='main_os')
+
+    @unittest.skipUnless(os.getenv('SPL_STOCK_DEC'), 'No December stock capture')
+    def test_verified_older_ota_boot_cannot_become_a_rescue_target(self):
+        _, info = self.unpack(extra={'uboot': Path(os.environ['SPL_STOCK_DEC']).read_bytes()})
+        self.assertEqual(info['spl_source'], 'verified-factory-profile')
+        self.assertFalse((self.work / OTA_SPL.name).exists())
+
+    @unittest.skipUnless(os.getenv('SPL_STOCK'), 'No July stock capture')
+    def test_verified_current_ota_boot_can_become_a_rescue_target(self):
+        boot = Path(os.environ['SPL_STOCK']).read_bytes()
+        _, info = self.unpack(extra={'uboot': boot})
+        self.assertEqual(info['spl_source'], 'ota/recovery/uboot')
+        self.assertEqual((self.work / OTA_SPL.name).read_bytes(), boot)
 
     def test_unknown_bootloader_cannot_inherit_factory_patch(self):
         with self.assertRaisesRegex(ValueError, 'factory mtd0'):

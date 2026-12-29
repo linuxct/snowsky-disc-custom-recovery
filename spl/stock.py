@@ -10,6 +10,7 @@ import sys
 import factory
 
 BLOCK = 128 * 1024
+RESTORE = 'restore-stock-block0.cfg'
 # DISC LPDDR3 profile through [info], without counters, reset or local paths.
 BOARD_SHA = '05dbd2e9486daa113a4d7c2264b5ef6c41c5ea828a1a377cb417215893cf4a55'
 
@@ -30,6 +31,11 @@ def profile(board, target, readback):
     size = factory.MTD0_SIZE if readback else BLOCK
     if any(c in str(target) for c in '\n\r";\\'):
         raise ValueError('Unsafe Cloner file name')
+    # Cloner cannot authenticate the installed version before erasing.
+    # A blind write is only safe against downgrade with July stock.
+    if not readback and (target.is_symlink() or target.stat().st_size != BLOCK or
+                         hashlib.sha256(target.read_bytes()).hexdigest() != factory.JUL.stock_block):
+        raise ValueError('Cloner restore requires the original July stock block')
     return board + f'''[policy]
 policy_count=1
 
@@ -60,22 +66,25 @@ count=1
 
 def prepare(source, template, output):
     image = factory.read_stock(source)
+    version = factory.profile(hashlib.sha256(image).hexdigest())
     board = board_settings(template)
     output = output.absolute()
     block = output / 'stock-block0.bin'
-    restore = profile(board, block, False)
     readback = profile(board, output / 'readback.bin', True)
     output.mkdir(mode=0o700)
     full = output / 'stock-mtd0.bin'
     full.write_bytes(image)
     block.write_bytes(memoryview(image)[:BLOCK])
-    factory.read_stock(full)
+    if factory.read_stock(full) != image:
+        raise ValueError('Stock mtd0 readback mismatch')
     if block.read_bytes() != memoryview(image)[:BLOCK]:
         raise ValueError('Stock block readback mismatch')
     block.chmod(0o400)
     full.chmod(0o400)
     (output / 'read-mtd0.cfg').write_text(readback)
-    (output / 'restore-stock-block0.cfg').write_text(restore)
+    if version == factory.JUL:
+        (output / RESTORE).write_text(profile(board, block, False))
+    return version
 
 
 def verify_bundle(directory, original):
@@ -86,8 +95,12 @@ def verify_bundle(directory, original):
     block = directory / 'stock-block0.bin'
     if block.is_symlink() or block.read_bytes() != memoryview(original)[:BLOCK]:
         raise ValueError('Stock block-zero rescue image mismatch')
-    for name, target, readback in [('restore-stock-block0.cfg', block, False),
-                                   ('read-mtd0.cfg', directory / 'readback.bin', True)]:
+    policies = [('read-mtd0.cfg', directory / 'readback.bin', True)]
+    if hashlib.sha256(memoryview(original)[:BLOCK]).hexdigest() == factory.JUL.stock_block:
+        policies.append((RESTORE, block, False))
+    elif (directory / RESTORE).exists() or (directory / RESTORE).is_symlink():
+        raise ValueError('Unsafe December Cloner writer; prepare a new directory from stock-mtd0.bin')
+    for name, target, readback in policies:
         path = directory / name
         if path.read_text() != profile(board_settings(path), target, readback):
             raise ValueError(f'Unexpected rescue policy: {name}')
@@ -103,13 +116,16 @@ def main():
     if bool(args.prepare) != bool(args.output):
         parser.error('specify --prepare and --output together, or neither to verify stock')
     if args.prepare:
-        prepare(args.dump, args.prepare, args.output)
-        print('Prepared offline profiles only. No flash or defaults changed.')
-        print('Restore only on the matching DISC with a known-good physical block 0.')
+        version = prepare(args.dump, args.prepare, args.output)
+        print('Prepared offline files only. No flash or defaults changed.')
+        if version == factory.JUL:
+            print('Restore only on the matching DISC with a known-good physical block 0.')
+        else:
+            print('December backup and readback only. Use a version-checked tool for restoration.')
         print('Verify the full 2 MiB via a separate read before normal boot.')
     else:
-        factory.read_stock(args.dump)
-    print(f'Verified original DISC mtd0: {factory.STOCK_SHA}')
+        version = factory.profile(hashlib.sha256(factory.read_stock(args.dump)).hexdigest())
+    print(f'Verified original DISC mtd0 ({version.date}): {version.stock}')
 
 
 if __name__ == '__main__':

@@ -31,7 +31,18 @@ Without the SPL shortcut, use **CFW Installer → Reboot to recovery** or your f
 
 **Optional:** Choose **Install Custom SPL** to open SDCR by holding **PLAY** during a cold boot. Leave PLAY released for MainOS. This changes the bootloader. **Losing power during this write can prevent startup.** Never flash `custom-spl-patch.bin` directly.
 
-SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the XT26G02C (`0b12`). The selector patch leaves FiiO’s NAND code intact. The verified factory SPL recognizes 20 of those chips, not `e5b2`. SDCR and USB rescue refuse to write that SPL on `e5b2`. If SDCR needs a fresh NAND ID, reboot into Recovery and try again.
+## SPL compatibility
+
+The SPL build is independent of the installed firmware. SDCR checks the **whole 2 MiB boot partition**, not just the date or the NAND ID. These are SHA-256 prefixes; the release’s `build-info.txt` lists the full hashes.
+
+| FiiO SPL build | Stock | With SDCR shortcut | Supported DISC NAND |
+| --- | --- | --- | --- |
+| 2025-12-19 | `55653576e5fc` | `89b8c943b1ea` | 20 of 21, excluding `E5B2` |
+| 2026-07-24 | `3a3c248bacb6` | `eaff1050385e` | All 21, including `E5B2` |
+
+**Install Custom SPL** and the USB installer apply the same 204-byte patch to either original. They keep its FiiO revision and NAND driver. To remove the shortcut, restore the matching stock backup. You can upgrade December to July, but you can't restore December over July. [Emergency rescue](#emergency-rescue) always restores July stock, even with an older MainOS.
+
+Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for sharing the July SPL in [flasher issue #1](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1). If you get an unknown SPL error, please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the original file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump.
 
 ## Firmware and backups
 
@@ -48,9 +59,7 @@ SDCR uses FiiO’s NAND driver for all 21 known 256 MiB variants, including the 
 2. Choose a FiiO firmware. **SPL and Recovery** keeps your installed OS. **SPL, Recovery and MainOS** also replaces it, without a backup.
 3. Click **Restore via USB** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
 
-> Experimental. Rescue skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops if the map changes, space runs out or required data is unreadable. The SPL cannot be relocated. Unknown layouts, unknown NAND and `e5b2` are unsupported. An interrupted SPL needs a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
-
-If you have an unsupported DISC and are comfortable sharing it, please attach **only your original SPL backup** from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Never upload userdata. The flasher doesn't upload your backup.
+> Experimental. Rescue restores the **July 2026 factory SPL**. It skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops on an unknown layout or chip, changed block map, insufficient space or unreadable required data. The SPL cannot be relocated. An interrupted SPL needs a recognized partial write and a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
 
 The installer and rescue pages use the same [Ingenic X2000 Web Flasher](https://github.com/linuxct/ingenic-x2000-web-flasher). The installer accepts only a verified SDCR release and the optional custom SPL. Rescue restores stock firmware.
 

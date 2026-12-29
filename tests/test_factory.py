@@ -69,7 +69,7 @@ class FactoryBoard:
         u.mmio_map(0x10010000, 0x1000, self.pin, None, self.configure, None)
         u.mmio_map(0x13440000, 0x2000, self.read, None, self.write, None)
         if usb is None:
-            u.mem_write(0x12401000, bytes(boot[:0x40e4]))
+            u.mem_write(0x12401000, bytes(boot[:factory.body_end(boot)]))
             u.reg_write(UC_MIPS_REG_SP, 0xb2401000)
         else:
             u.mem_write(0x12401000, usb.stage)
@@ -169,7 +169,10 @@ class Factory(unittest.TestCase):
         if not os.environ.get('SPL_CAPTURE'):
             raise RuntimeError('Set SPL_CAPTURE to the local 2.73 NAND dump directory for factory replay')
         directory = Path(os.environ['SPL_CAPTURE'])
-        cls.source, = directory.glob('boot_*.bin')
+        if 'SPL_STOCK' in os.environ:
+            cls.source = Path(os.environ['SPL_STOCK'])
+        else:
+            cls.source, = directory.glob('boot_*.bin')
         cls.original = factory.read_dump(cls.source)
         cls.overlay = factory.SELECTOR.read_bytes()
         cls.patched = factory.patch(cls.original, cls.overlay)
@@ -192,8 +195,8 @@ class Factory(unittest.TestCase):
             self.assertEqual(board.uc.mem_read(0xefffc0, len(image)), image)
 
     def test_patch_scope_and_idempotence(self):
-        for image, codes in [(self.original, (1, 0x3e, 0x20)), (self.patched, (0x20, 0x3e, 0x24))]:
-            self.assertEqual((image[9], image[14], image[15]), codes)
+        for image in (self.original, self.patched):
+            self.assertEqual(image[14], 0x3e)
             factory.check_crcs(image)
         # Reproduce the old candidate: body CRC updated, header CRC stale.
         stale = bytearray(self.patched)
@@ -231,7 +234,7 @@ class Factory(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 factory.main([str(self.source), '--output', str(other)])
             short = Path(d) / 'short.bin'
-            short.write_bytes(self.original[:0x40e4])
+            short.write_bytes(self.original[:factory.body_end(self.original)])
             with self.assertRaisesRegex(ValueError, 'regular 2 MiB'):
                 factory.main([str(short), '--output', str(out)])
 
@@ -253,7 +256,10 @@ class Factory(unittest.TestCase):
             with self.subTest(baseline=baseline, key=key, flag=flag):
                 usb = self.upload(baseline)
                 source = self.original if baseline else self.patched
-                for a, end in [(0, 0x2140), (0x2148, 0x2894), (0x2898, 0x40e4)]:
+                limit = factory.body_end(source)
+                self.assertEqual(usb.started, run.FACTORY_START)
+                self.assertEqual(usb.stage[limit:0x4150], bytes(0x4150 - limit))
+                for a, end in [(0, 0x2140), (0x2148, 0x2894), (0x2898, limit)]:
                     self.assertEqual(usb.stage[a:end], source[a:end])
                 b = FactoryBoard(self.original, self.kernels, flag, itertools.repeat(key), usb=usb)
                 b.run(0x92403120, ENTRY)

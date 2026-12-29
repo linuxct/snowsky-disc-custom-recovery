@@ -25,19 +25,14 @@ static int read_boot(const struct chip *chip, u32 *dst, u32 blocks) {
 
 #if defined(INSTALL_CUSTOM_SPL) || defined(WRITE_RESCUE)
 #include "sha256.h"
-
-/* The on-device gate is independent of the host's whole-mtd0 SHA-256.
- * These are hashes of physical eraseblock zero, including the FiiO table. */
-static const u8 stock_block[32] =
-    "\xfe\x42\x53\x19\xde\x19\x2c\xe1\xbb\xef\xe1\x06\x5e\x41\x9a\xd7"
-    "\xfb\x05\x43\x43\xd4\x8e\x98\xdb\x7b\xdf\xac\x9d\x98\xd9\x31\x23";
-static const u8 custom_block[32] =
-    "\x93\x2d\x67\x12\x98\x7c\x73\x6e\xaf\x49\xde\xc0\x96\x78\x5c\xf8"
-    "\xbb\xde\x13\x8b\xbf\x99\x66\x8c\xb4\xec\x6a\xa4\x49\xd9\x12\x37";
+#include "boot-identities.h"
 #endif
 
 #ifdef INSTALL_CUSTOM_SPL
 extern const u8 selector[0xcc]; /* custom-spl-patch.S, never the USB diagnostic */
+/* The matching host backup pins the release, even if another supported
+ * stock image appears between inspection and the final button hold. */
+#define APPROVED_STOCK ((const u8 *)(M + 1))
 
 static int block_matches(const u32 *data, const u8 *expected) {
     struct sha256 ctx;
@@ -66,23 +61,26 @@ static int program_boot(u32 protection) {
 }
 
 static int install_custom_spl(const struct chip *chip, u32 protection) {
-    if (chip->id == DISC_KERNEL_ONLY_ID) return CHIP;
     if (M->flag == RECOVERY) return PENDING;
     if (M->expected_id != M->id || M->expected != M->flag) return CHANGED;
     if (!(protection & A0_PROTECT)) return UNPROTECTED;
     int err = read_boot(chip, BOOT_DATA, BOOT_BLOCKS);
     if (err) return err;
-    if (!block_matches(BOOT_DATA, stock_block)) return BOOT_CHANGED;
+    int july = same(APPROVED_STOCK, jul_stock_block, 32);
+    if (!july && !same(APPROVED_STOCK, dec_stock_block, 32)) return BOOT_CHANGED;
+    if (!block_matches(BOOT_DATA, july ? jul_stock_block : dec_stock_block)) return BOOT_CHANGED;
+    if (!july && chip->id == DISC_JULY_ONLY_ID) return CHIP;
     for (u32 i = BLOCK / 4; i < BOOT_BLOCKS * BLOCK / 4; ++i)
         if (BOOT_DATA[i] != 0xffffffffu) return BOOT_CHANGED;
 
-    /* X2000 table 40-4 CRC7 values for this one approved payload. */
+    /* The selector is identical; X2000 table 40-4 covers different extents. */
+    const u8 *custom = july ? jul_custom_block : dec_custom_block;
     u8 *image = (u8 *)BOOT_DATA;
     for (unsigned i = 0; i < sizeof selector; ++i) image[0x2940 + i] = selector[i];
-    image[9] = 0x20;
-    image[15] = 0x24;
+    image[9] = july ? JUL_CODE_CRC : DEC_CODE_CRC;
+    image[15] = july ? JUL_HEAD_CRC : DEC_HEAD_CRC;
     __asm__ volatile("sync" ::: "memory");
-    if (!block_matches(BOOT_DATA, custom_block)) return BOOT_CANDIDATE;
+    if (!block_matches(BOOT_DATA, custom)) return BOOT_CANDIDATE;
     sample();
     if (M->held != PLAY || M->bouncing) return BUTTON;
 
@@ -95,6 +93,6 @@ static int install_custom_spl(const struct chip *chip, u32 protection) {
      * this writer with the read-only binary and checks all 16 blocks. */
     err = read_boot(chip, SNAPSHOT, 1);
     if (err) return err;
-    return block_matches(SNAPSHOT, custom_block) ? OK : VERIFY;
+    return block_matches(SNAPSHOT, custom) ? OK : VERIFY;
 }
 #endif

@@ -28,7 +28,7 @@ READER, WRITER, MAIN_WRITER = PROBES
 REQUIRED = {'rescue.py', 'rescue.sh', 'rescue.cmd', 'stock_hashes.py', 'stock-boot.bin',
             'stock-recovery-kernel.bin', 'stock-recovery.squashfs', 'stock-main-kernel.bin',
             'stock-main.squashfs', DDR, *PROBES, *(name + '.sha256' for name in PROBES),
-            'spl/run.py', 'spl/factory.py', 'spl/stock.py', 'spl/nand_profiles.h'}
+            'spl/run.py', 'spl/factory.py', 'spl/interrupted.py', 'spl/stock.py', 'spl/nand_profiles.h'}
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,14 @@ class Kit:
     main_kernel: bytes
     main_rootfs: bytes
     main_writer: bytes
+
+    def __post_init__(self):
+        # Even a complete December installation is a source, never a rescue
+        # destination. Pin the entire immutable target before any partition I/O.
+        import factory
+        if len(self.boot) != BOOT_BLOCKS * BLOCK or sha256(self.boot).hexdigest() != factory.JUL.stock:
+            raise ValueError('Expected the exact July 2026 DISC factory boot partition')
+        factory.check_crcs(self.boot)
 
     def target(self, index):
         if index == BOOT:
@@ -126,11 +134,6 @@ def verify(root):
     ids = release_ids(data['stock_hashes.py'])
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(root / 'spl'))
-    import factory
-    boot = data['stock-boot.bin']
-    if len(boot) != BOOT_BLOCKS * BLOCK or sha256(boot).hexdigest() != factory.STOCK_SHA:
-        raise ValueError('Not the exact DISC factory boot partition')
-    factory.check_crcs(boot)
     if sha256(data[DDR]).hexdigest() != DDR_SHA:
         raise ValueError('Unexpected DISC DDR bootstrap')
     for name in PROBES:
@@ -146,32 +149,21 @@ def verify(root):
         raise ValueError('Unexpected MainOS kernel size')
     check_pair('Recovery', kernel, rootfs, 24 << 20, ids['KERNEL_SHA'], ids['ROOTFS_SHA'])
     check_pair('MainOS', main_kernel, main_rootfs, 120 << 20, ids['MAIN_KERNEL_SHA'], ids['MAIN_ROOT_SHA'])
-    return Kit(data[DDR], data[READER], data[WRITER], boot, kernel, rootfs,
+    return Kit(data[DDR], data[READER], data[WRITER], data['stock-boot.bin'], kernel, rootfs,
                main_kernel, main_rootfs, data[MAIN_WRITER])
 
 
-def classify(first, stock):
+def classify(digest):
+    """Classify physical block zero only after checking the entire erased tail."""
     import factory
-    if first == memoryview(stock)[:BLOCK]:
-        return 'factory'
-    # Reconstruct only a missing suffix of a known sequential page program.
-    # Unknown SPLs, alternate layout pages and arbitrary corruption are not
-    # evidence of interruption, even on a board with a matching MainOS.
-    used = len(first.rstrip(b'\xff'))
-    end = (used + PAGE - 1) // PAGE * PAGE
-    complete = sha256(first[:end])
-    complete.update(memoryview(stock)[end:])
-    if complete.hexdigest() == factory.PATCHED_SHA:
-        return 'custom' if end > 0x5800 else 'interrupted'
-    if end <= 0x5800:
-        if first[:end] == stock[:end]:
-            return 'interrupted'
-        if end <= factory.START:
-            # Custom header was programmed, but not the selector page yet.
-            prefix = bytearray(stock[:end])
-            prefix[factory.CODE_CRC], prefix[factory.HEAD_CRC] = 0x20, 0x24
-            if first[:end] == prefix:
-                return 'interrupted'
+    from interrupted import INTERRUPTED
+    for revision in factory.PROFILES:
+        if digest == revision.stock_block:
+            return f'factory {revision.date}'
+        if digest == revision.custom_block:
+            return f'custom {revision.date}'
+    if digest in INTERRUPTED:
+        return 'interrupted'
     raise RuntimeError('Unknown boot image or partition table; refusing rescue')
 
 
@@ -283,13 +275,11 @@ class Rescue:
 
     def identify(self):
         first = self.read_boot()
-        if self.chip == 0xe5b2:
-            print('E5B2 is excluded. If willing, share your original backup/SPL/ file in a GitHub issue.')
         self.run.require_boot_support(self.kit.boot, self.chip)
         self.boot_hash = sha256(first).digest()
         self.identity_slot = 0
         self.kernel_prefix = bytes(32)
-        state = classify(first, self.kit.boot)
+        state = classify(self.boot_hash.hex())
         if state == 'interrupted':
             print('Interrupted boot. Checking for an intact stock kernel...', flush=True)
             if not (self.match_kernel(MAIN, self.kit.main_kernel) or self.match_kernel(0, self.kit.kernel)):
@@ -361,7 +351,8 @@ class Rescue:
         if self.started:
             raise RuntimeError('Rescue session already used')
         self.started = True
-        boot_needed = self.identify() != 'factory'
+        self.identify()
+        boot_needed = self.boot_hash.hex() != self.run.factory.JUL.stock_block
         pairs = [('Recovery', 0, self.kit.writer)]
         if mainos:
             pairs.append(('MainOS', MAIN, self.kit.main_writer))

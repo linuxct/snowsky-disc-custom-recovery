@@ -31,7 +31,7 @@ struct job {
     const char *file;
     int restore;
     unsigned char sha[SHA_LEN];
-    enum boot_image installed;
+    enum boot_image installed, spl_target;
     char rescue[BACKUP_PATH];
 };
 

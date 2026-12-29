@@ -92,8 +92,9 @@ def built_image(variant):
 
 
 # X2000 PM 40.7: 20 KiB from BASE. Only the identity-checked FiiO diagnostic
-# uses the larger window. Its entry follows the last factory BSS byte at 0xb240511b.
-FACTORY_START = 0xb2405120
+# uses the larger window. Leave room for July's BSS, through 0xb240514b.
+FACTORY_START = 0xb2405150
+CHECK_HEADER, DIAGNOSE = FACTORY_START + 0x10, FACTORY_START + 0xa0
 
 
 def factory_stage(dump, baseline):
@@ -101,16 +102,21 @@ def factory_stage(dump, baseline):
     source = stock if baseline else factory.patch(stock, factory.SELECTOR.read_bytes())
     guard = built_image('factory-usb')
     size = FACTORY_START - BASE + len(guard)
-    if not 0x41c0 < size <= 20 * 1024:
+    if not DIAGNOSE - BASE < size <= 20 * 1024:
         raise ValueError('Invalid factory USB stage size')
+    if struct.unpack_from('<3I', guard, -12) != (FACTORY_START, CHECK_HEADER, DIAGNOSE):
+        raise ValueError('Factory USB hooks do not match this tool; rebuild the diagnostic')
+    # Copy through the authenticated header's code extent, not the erased
+    # bytes that occupy the BSS on flash.
+    end, = struct.unpack_from('<H', stock, 12)
     image = bytearray(size)
-    image[:factory.BODY.stop] = memoryview(source)[:factory.BODY.stop]
+    image[:end] = memoryview(source)[:end]
     image[FACTORY_START - BASE:] = guard
     # Guard uImage size and addresses before stock_parse. After select_boot,
     # replace both the Linux and non-Linux dispatches, without touching the
     # selector. jal check_header; ...; j diagnose; move a0,v0 (delay slot).
-    struct.pack_into('<I', image, 0x2894, 0x0c000000 | ((0xb2405130 >> 2) & 0x03ffffff))
-    struct.pack_into('<II', image, 0x2140, 0x08000000 | ((0xb24051c0 >> 2) & 0x03ffffff),
+    struct.pack_into('<I', image, 0x2894, 0x0c000000 | ((CHECK_HEADER >> 2) & 0x03ffffff))
+    struct.pack_into('<II', image, 0x2140, 0x08000000 | ((DIAGNOSE >> 2) & 0x03ffffff),
                      0x00402025)
     return bytes(image)
 
@@ -302,22 +308,27 @@ def read_mtd0(rom, chip=0):
     digest = hashlib.sha256(data).hexdigest()
     print(f'Physical mtd0: {len(data)} bytes, 16 clean blocks, NAND={result.chip:04x} '
           f'mtd5={FLAGS[result.flag]}\nSHA-256={digest}', flush=True)
-    if digest not in (factory.STOCK_SHA, factory.PATCHED_SHA):
-        raise RuntimeError('Unknown mtd0 image; no automatic write or recovery')
+    try:
+        version = factory.profile(digest)
+    except ValueError as exc:
+        raise RuntimeError('Unknown mtd0 image; no automatic write or recovery') from exc
     factory.check_crcs(data)
+    require_boot_support(data, result.chip)
+    print(f'FiiO SPL build: {version.date}', flush=True)
     return result, data, digest
 
 
 def require_boot_support(image, chip):
-    # The verified 2.73 FiiO SPL's own NAND table is narrower than Linux's.
+    # December's NAND table is narrower than July's and Linux's.
     # A probe being able to program a chip doesn't mean the SPL can boot it.
     if chip not in CHIPS or chip not in factory.boot_chips(image):
-        raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}; refusing boot block write')
+        raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}')
 
 
 def install_custom_spl(rom, rescue):
     before, original, digest = read_mtd0(rom)
-    if digest == factory.PATCHED_SHA:
+    version = factory.profile(digest)
+    if digest == version.custom:
         print('Verified Custom SPL already installed. No write requested.')
         return
     print('Verified stock FiiO SPL.')
@@ -325,7 +336,6 @@ def install_custom_spl(rom, rescue):
         return
     if before.flag == RECOVERY:
         raise RuntimeError('Pending recovery; no mtd0 change')
-    require_boot_support(original, before.chip)
     stock.verify_bundle(rescue, original)
     candidate = factory.patch(original, factory.SELECTOR.read_bytes())
     print('Verified rescue bundle and candidate. This replaces physical NAND block 0.\n'
@@ -336,6 +346,7 @@ def install_custom_spl(rom, rescue):
     watch(rom, before.flag, 'install the Custom SPL', before.chip)
     print('Keep ▷ held and USB connected through verification.', flush=True)
     rom.install_probe('install-custom-spl')
+    rom.load(BASE + MESSAGE.size, bytes.fromhex(version.stock_block))
     try:
         result = rom.step(WRITE_CUSTOM_SPL, before.flag, before.chip)
         if (result.chip, result.flag) != (before.chip, before.flag):

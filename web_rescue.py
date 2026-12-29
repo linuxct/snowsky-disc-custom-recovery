@@ -43,7 +43,7 @@ def firmware(release, latest, discfw, dest):
         profiles = {int(row[5:11], 16) for row in (root / 'spl/nand_profiles.h').read_text().splitlines()
                     if row.startswith('NAND(')}
         chips = profiles & factory.boot_chips(kit.boot)
-        if len(chips) != 20 or profiles - chips != {0xe5b2}:
+        if len(chips) != 21 or chips != profiles or sha256(kit.boot).hexdigest() != factory.JUL.stock:
             raise ValueError('Unreviewed factory NAND profiles')
         if latest:
             shutil.copyfile(root / 'sources.txt', dest / 'sources.txt')
@@ -62,8 +62,9 @@ def build_flasher(root, revision):
     # Exercise the actual linked RAM programs with the same compiler, factory
     # boot identity and selector as this release. No firmware enters the JS.
     env = dict(os.environ, SPL_SELECTOR=str(factory.SELECTOR.resolve()))
-    if os.getenv('SPL_STOCK'):
-        env['SPL_STOCK'] = str(Path(os.environ['SPL_STOCK']).resolve())
+    for name in ('SPL_STOCK', 'SPL_STOCK_DEC'):
+        if os.getenv(name):
+            env[name] = str(Path(os.environ[name]).resolve())
     subprocess.run(['make', '-s', '-C', 'device', 'test'], cwd=src, env=env, check=True)
     subprocess.run(['npm', 'ci', '--ignore-scripts', '--no-fund', '--no-audit'], cwd=src, check=True)
     subprocess.run(['node', '--test', '--test-name-pattern', 'host patches|corrupted patch|custom SPL write',
@@ -111,9 +112,20 @@ def build(discfw, releases, revision):
     with tempfile.TemporaryDirectory(dir=ota.BUILD) as tmp:
         install = Path(tmp) / 'install'
         (install / 'data').mkdir(parents=True)
-        boot = ota.BUILD / 'web-stock-boot.bin'
+        boot = Path(tmp) / 'release-boot.bin'
         version, profile = web_install.stage(json.loads((ota.BUILD / 'web-sdcr.json').read_bytes()),
                                              (ota.BUILD / 'web-sdcr.sha').read_text().strip(), install, publish, boot)
+        if ota.digest(boot) == factory.DEC.stock:
+            os.environ['SPL_STOCK_DEC'] = str(boot.resolve())
+            if not os.getenv('SPL_STOCK'):
+                raise ValueError('This SDCR release predates the July SPL. Supply July via SPL_STOCK.')
+            boot = Path(os.environ['SPL_STOCK'])
+        # Validate what the installer will actually produce for each revision.
+        for path, rev in ((boot, factory.JUL), (Path(os.environ['SPL_STOCK_DEC']), factory.DEC)):
+            image = factory.read_stock(path)
+            if sha256(image).hexdigest() != rev.stock:
+                raise ValueError(f'Wrong factory image for {rev.date}')
+            factory.patch(image, factory.SELECTOR.read_bytes())
         os.environ['SPL_STOCK'] = str(boot.resolve())
         dest = Path(tmp) / 'rescue'
         (dest / 'data').mkdir(parents=True)
