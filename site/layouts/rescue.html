@@ -29,7 +29,7 @@
       <select id="firmware" disabled autocomplete="off"><option>Loading versions…</option></select>
     </div>
     <fieldset id="scope" disabled>
-      <legend>{{ if $install }}What to install{{ else }}What to restore{{ end }}</legend>
+      <legend>{{ if $install }}What to install{{ else }}What to restore · July 2026 SPL{{ end }}</legend>
       <label>
         <input type="radio" name="scope" id="recovery" autocomplete="off" checked>
         {{ if $install }}
@@ -41,7 +41,7 @@
       <label>
         {{ if $install }}
         <input type="radio" name="scope" id="spl" autocomplete="off">
-        <span>SDCR with custom SPL<small>Hold PLAY at power-on to open Recovery, even if MainOS won’t start.</small></span>
+        <span>SDCR with custom SPL<small>Patch your current SPL. Hold PLAY at power-on to open Recovery, even if MainOS won’t start.</small></span>
         {{ else }}
         <input type="radio" name="scope" id="mainos" autocomplete="off">
         <span>SPL, Recovery and MainOS<small>Replace MainOS without a backup.</small></span>

@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      ENGINE_SHA: f13da8806bc90ade8c9b2b36c50e84270b25edd1
+      ENGINE_SHA: d81785d4e2e3f9f49c11c753335b022e626c15d5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +50,13 @@ jobs:
           echo 'c0415a857c6b384820ec61b8a30c89e528585f3ef07d580fc856e80313c9d2e8  mips-gcc720-glibc229.tar.gz' | sha256sum -c -
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
+      - name: Check both factory SPLs and the shared SDCR patch
+        working-directory: .build/engine
+        env:
+          CROSS: mips-linux-gnu-
+          FACTORY_SPL: ${{ secrets.SDCR_FACTORY_SPL }}
+          FACTORY_SPL_JULY: ${{ secrets.SDCR_FACTORY_SPL_JULY }}
+        run: bash .github/stock-spls.sh
       - name: Build and verify the USB installer, stock rescue and offline kit
         working-directory: .build/engine
         run: |
@@ -62,7 +69,7 @@ jobs:
           mkdir -p "$CURL_HOME"
           printf 'retry = 4\n' > "$CURL_HOME/.curlrc"
           GITHUB_SHA="$ENGINE_SHA" make -j"$(nproc)" CROSS=mips-linux-gnu- rescue-web
-          SPL_STOCK="$PWD/.build/web-stock-boot.bin" make CROSS=mips-linux-gnu- rescue-test
+          make CROSS=mips-linux-gnu- rescue-test
           cd .build
           (cd rescue-web && sha256sum -c sdcr-rescue.zip.sha256)
           echo "HUGO_SDCR_VERSION=$(jq -er '.tag_name' web-sdcr.json)" >> "$GITHUB_ENV"
