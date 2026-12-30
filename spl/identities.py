@@ -11,14 +11,29 @@ from interrupted import INTERRUPTED
 def verify(december, july):
     seen = set()
     selector = factory.SELECTOR.read_bytes()
+    widths = {}
+    for row in Path(__file__).with_name('nand_profiles.h').read_text().splitlines():
+        if row.startswith('NAND('):
+            chip, _, _, _, _, width, _ = map(lambda value: int(value, 0), row[5:row.index(')')].split(','))
+            if chip in widths:
+                raise ValueError(f'Duplicate NAND profile {chip:04x}')
+            widths[chip] = width
+    if widths.keys() != factory.COVERAGE.keys():
+        raise ValueError('Missing or obsolete SPL support masks')
     for rev, path in zip(factory.PROFILES, (december, july)):
         stock = factory.read_stock(path)
         if sha256(stock).hexdigest() != rev.stock or factory.body_end(stock) != rev.end:
             raise ValueError(f'Expected the {rev.date} factory SPL')
         custom = factory.patch(stock, selector)
+        table = factory.boot_widths(stock)
+        for chip, width in widths.items():
+            if factory.supports(rev, chip) != (table.get(chip) == width):
+                raise ValueError(f'{rev.date} READID/cache width mismatch for {chip:04x}')
         if (custom[9], custom[15]) != (rev.code_crc, rev.head_crc):
             raise ValueError(f'Unexpected patched CRCs for {rev.date}')
         for image, expected in ((stock, rev.stock_block), (custom, rev.custom_block)):
+            if factory.layout_hash(image) != factory.LAYOUTS[factory.PROFILES.index(rev)]:
+                raise ValueError(f'Unexpected boot metadata for {rev.date}')
             if sha256(memoryview(image)[:131072]).hexdigest() != expected:
                 raise ValueError(f'Unexpected first block for {rev.date}')
             for end in range(0, 0x5801, 2048):

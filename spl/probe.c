@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* USB RAM SPL for the DISC. Only read-only boot builds can jump to Linux. */
 #include "nand.h"
+#include "boot-matrix.h"
 
 struct chip {
     u16 id, ecc_bad;
-    u8 ecc_bits, cache_addr, two_plane;
+    u8 ecc_bits, cache_addr, two_plane, spl_mask;
 };
 static const struct chip CHIPS[] = {
-#define NAND(id, oob, strength, bits, bad, addr, planes) {id, bad, bits, addr, planes},
+#define NAND(id, oob, strength, bits, bad, addr, planes) {id, bad, bits, addr, planes, DISC_SPL_MASK(id)},
 #include "nand_profiles.h"
 #undef NAND
 };
@@ -86,6 +87,7 @@ static int same(const void *a, const void *b, unsigned len) {
     return 1;
 }
 
+#ifndef WRITE_RESCUE
 /* Match the complete Cloner table on the 2.73 DISC, not just a hard-coded
  * physical address. The table and OTA flag are both on plane zero. */
 struct partition { char name[32]; u32 size, offset, mask, manager; };
@@ -103,6 +105,7 @@ static const struct {
     {"mac",       1u << 20, 0x0ac00000, 0, 0},
     {"userdata", 83u << 20, 0x0ad00000, 0, 1},
 }};
+#endif
 _Static_assert(OTA_OFFSET % BLOCK == 0 && OTA_BLOCK % 2 == 0, "OTA plane");
 
 static const struct chip *identify(void) {
@@ -120,14 +123,15 @@ static u32 ecc_code(const struct chip *chip, u32 status) {
     return (status >> 4) & ((1u << chip->ecc_bits) - 1);
 }
 
+static u32 plane(const struct chip *chip, u32 block) {
+    return chip->two_plane && (block & 1) ? 4096 : 0;
+}
+
+#ifndef WRITE_RESCUE
 static int page_read(const struct chip *chip, u32 page) {
     u32 status;
     if (nand_page_read(page, &status) || (status & ST_OIP)) return IO;
     return (chip->ecc_bad >> ecc_code(chip, status)) & 1u ? ECC : OK;
-}
-
-static u32 plane(const struct chip *chip, u32 block) {
-    return chip->two_plane && (block & 1) ? 4096 : 0;
 }
 
 static int check_block(const struct chip *chip, u32 block) {
@@ -153,6 +157,8 @@ static int snapshot(const struct chip *chip) {
     }
     return OK;
 }
+
+#endif
 
 /* The installer and the captured factory record use 256 space-padded bytes.
  * Never erase anything else in the flag block, even if the prefix matches. */
@@ -294,6 +300,13 @@ static int inspect(void) {
     u32 config, protection;
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
+#ifdef WRITE_RESCUE
+    /* Rescue writers only service the approved rescue command. The reader
+     * retains legacy INSPECT; the writer checks the pinned boot block. */
+    if (M->command != RESCUE_CMD || M->expected_id != chip->id) return BAD_REQUEST;
+    if (!(protection & A0_PROTECT)) return UNPROTECTED;
+    return rescue_io(chip, protection);
+#else
 #ifdef READ_RESCUE
     if (M->command == RESCUE_CMD || M->command == RESCUE_SCAN || M->command == RESCUE_REBOOT ||
         M->command == MASK_ROM_RESCUE || M->command == POWER_OFF_RESCUE) {
@@ -302,12 +315,6 @@ static int inspect(void) {
             return BAD_REQUEST;
         int guard = usb_protection(chip->id, config, protection);
         return guard ? guard : rescue_io(chip);
-    }
-#elif defined(WRITE_RESCUE)
-    if (M->command == RESCUE_CMD) {
-        if (M->expected_id != chip->id) return BAD_REQUEST;
-        if (!(protection & A0_PROTECT)) return UNPROTECTED;
-        return rescue_io(chip, protection);
     }
 #endif
     int err = check_block(chip, 0);
@@ -356,6 +363,7 @@ static int inspect(void) {
     }
 #endif
     return OK;
+#endif
 }
 
 void probe(void) {
@@ -425,7 +433,9 @@ void probe(void) {
 #ifdef BOOT_AUTO
     case AUTO:
 #endif
+#ifndef WRITE_RESCUE
     case INSPECT:
+#endif
         M->error = inspect();
         break;
     }

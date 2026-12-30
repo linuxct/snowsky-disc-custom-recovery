@@ -9,6 +9,7 @@ import tempfile
 import zipfile
 
 from ota import BUILD, CURL, MAIN_KERNEL, MAIN_ROOT, OTA_SPL, STOCK, STOCK_KERNEL, digest, verified_inputs
+from kernel_nand import id_list
 from spl import factory
 
 DISKOS = 'e0bc4785e9011e4197d12e813d0fcd87c6f4d8b3'
@@ -51,7 +52,9 @@ def stage(root, discfw):
     (root / 'stock_hashes.py').write_text(
         f'KERNEL_SHA = {source["kernel_sha"]!r}\nROOTFS_SHA = {source["stock_sha"]!r}\n'
         f'MAIN_KERNEL_SHA = {source["main_kernel_sha"]!r}\nMAIN_KERNEL_SIZE = {source["main_kernel_size"]}\n'
-        f'MAIN_ROOT_SHA = {source["main_root_sha"]!r}\n')
+        f'MAIN_ROOT_SHA = {source["main_root_sha"]!r}\n'
+        f'RECOVERY_NAND_IDS = {id_list(source["recovery_nand"])!r}\n'
+        f'MAIN_NAND_IDS = {id_list(source["main_nand"])!r}\n')
 
     for name in ('rescue.py', 'rescue.cmd', 'rescue.sh'):
         shutil.copyfile(Path('rescue') / name, root / name)
@@ -59,7 +62,7 @@ def stage(root, discfw):
     for name in ('README.md', 'LICENSE', 'assets/logo.svg', 'assets/icon.svg'):
         shutil.copyfile(name, root / name)
     (root / 'spl').mkdir()
-    for name in ('run.py', 'stock.py', 'factory.py', 'interrupted.py', 'nand_profiles.h'):
+    for name in ('run.py', 'stock.py', 'factory.py', 'interrupted.py', 'nand_profiles.h', 'boot-matrix.h'):
         shutil.copyfile(Path('spl') / name, root / 'spl' / name)
     (root / BUILD / 'spl').mkdir(parents=True)
     for name in ('rescue-read.bin', 'rescue-write.bin', 'rescue-main.bin'):

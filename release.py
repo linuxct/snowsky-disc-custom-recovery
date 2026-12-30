@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import branding
+from kernel_nand import id_list
 from ota import STOCK_KERNEL, digest, verified_inputs
 from spl import factory
 
@@ -52,6 +53,8 @@ def stage(directory, stock):
                     f'STOCK_RECOVERY_SHA256={stock_sha}\nSTOCK_RECOVERY_SIZE={stock.stat().st_size}\n'
                     f'RECOVERY_KERNEL_SHA256={source["kernel_sha"]}\nSDCR_KERNEL_SHA256={kernel_sha}\n'
                     f'NAND_PROFILES_SHA256={digest(Path("spl/nand_profiles.h"))}\n'
+                    f'RECOVERY_NAND_IDS={id_list(source["recovery_nand"])}\n'
+                    f'MAIN_NAND_IDS={id_list(source["main_nand"])}\n'
                     f'SPL_SOURCE={source["spl_source"]}\nSTOCK_SPL_SHA256={factory.JUL.stock}\n'
                     f'CUSTOM_SPL_SHA256={factory.JUL.custom}\nSELECTOR_SHA256={SELECTOR_SHA}\n'
                     f'SELECTOR_OFFSET={factory.START:#x}\nSELECTOR_SIZE={len(selector)}\n' +

@@ -29,7 +29,8 @@ READER, WRITER, MAIN_WRITER = PROBES
 REQUIRED = {'rescue.py', 'rescue.sh', 'rescue.cmd', 'stock_hashes.py', 'stock-boot.bin',
             'stock-recovery-kernel.bin', 'stock-recovery.squashfs', 'stock-main-kernel.bin',
             'stock-main.squashfs', DDR, *PROBES, *(name + '.sha256' for name in PROBES),
-            'spl/run.py', 'spl/factory.py', 'spl/interrupted.py', 'spl/stock.py', 'spl/nand_profiles.h'}
+            'spl/run.py', 'spl/factory.py', 'spl/interrupted.py', 'spl/stock.py',
+            'spl/nand_profiles.h', 'spl/boot-matrix.h'}
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,8 @@ class Kit:
     main_kernel: bytes
     main_rootfs: bytes
     main_writer: bytes
+    recovery_nand_ids: frozenset[int]
+    main_nand_ids: frozenset[int]
 
     def __post_init__(self):
         # Even a complete December installation is a source, never a rescue
@@ -112,6 +115,14 @@ def release_ids(source):
     size = ids.get('MAIN_KERNEL_SIZE')
     if type(size) is not int or not BLOCK <= size <= KERNEL_BLOCKS * BLOCK:
         raise ValueError('Invalid MainOS identity extent')
+    for key in ('RECOVERY_NAND_IDS', 'MAIN_NAND_IDS'):
+        value = ids.get(key)
+        if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{4}(?:,[0-9a-f]{4})*', value):
+            raise ValueError(f'Invalid release ID: {key}')
+        chips = [int(chip, 16) for chip in value.split(',')]
+        ids[key] = frozenset(chips)
+        if chips != sorted(ids[key]) or 0 in ids[key] or 0xffff in ids[key]:
+            raise ValueError(f'Invalid release ID: {key}')
     return ids
 
 
@@ -151,20 +162,28 @@ def verify(root):
     check_pair('Recovery', kernel, rootfs, 24 << 20, ids['KERNEL_SHA'], ids['ROOTFS_SHA'])
     check_pair('MainOS', main_kernel, main_rootfs, 120 << 20, ids['MAIN_KERNEL_SHA'], ids['MAIN_ROOT_SHA'])
     return Kit(data[DDR], data[READER], data[WRITER], data['stock-boot.bin'], kernel, rootfs,
-               main_kernel, main_rootfs, data[MAIN_WRITER])
+               main_kernel, main_rootfs, data[MAIN_WRITER], ids['RECOVERY_NAND_IDS'], ids['MAIN_NAND_IDS'])
 
 
-def classify(digest):
+def classify(first, chip, keep_spl):
     """Classify physical block zero only after checking the entire erased tail."""
     import factory
     from interrupted import INTERRUPTED
+    digest = sha256(first).digest()
+    block = digest.hex()
     for revision in factory.PROFILES:
-        if digest == revision.stock_block:
-            return f'factory {revision.date}'
-        if digest == revision.custom_block:
-            return f'custom {revision.date}'
-    if digest in INTERRUPTED:
-        return 'interrupted'
+        if block == revision.stock_block:
+            return digest, revision, f'factory {revision.date}'
+        if block == revision.custom_block:
+            return digest, revision, f'custom {revision.date}'
+    if block in INTERRUPTED:
+        if keep_spl:
+            raise RuntimeError('Cannot keep an interrupted SPL')
+        return digest, None, 'interrupted'
+    if keep_spl:
+        revision = factory.derivative(first, chip)
+        if revision is not None:
+            return digest, revision, f'third-party {revision.date} (code not authenticated)'
     raise RuntimeError('Unknown boot image or partition table; refusing rescue')
 
 
@@ -274,13 +293,25 @@ class Rescue:
                 return True
         return False
 
-    def identify(self):
+    def identify(self, *, mainos=False, keep_spl=False):
         first = self.read_boot()
-        self.run.require_boot_support(self.kit.boot, self.chip)
-        self.boot_hash = sha256(first).digest()
+        if self.chip not in self.run.CHIPS:
+            raise RuntimeError(f'Unsupported USB NAND: {self.chip:04x}')
+        if self.chip not in self.kit.recovery_nand_ids:
+            raise RuntimeError(f'Recovery kernel does not support NAND {self.chip:04x}')
+        if mainos and self.chip not in self.kit.main_nand_ids:
+            raise RuntimeError(f'MainOS kernel does not support NAND {self.chip:04x}')
+        factory = self.run.factory
+        if not keep_spl:
+            self.run.require_boot_support(self.kit.boot, self.chip)
+            if not factory.supports(factory.JUL, self.chip):
+                raise RuntimeError(f'Factory SPL does not support NAND {self.chip:04x}')
+        self.boot_hash, source, state = classify(first, self.chip, keep_spl)
+        self.repair_first = source is not None and not factory.supports(source, self.chip)
+        if keep_spl and self.repair_first:
+            raise RuntimeError(f'Cannot keep the {source.date} SPL on NAND {self.chip:04x}')
         self.identity_slot = 0
         self.kernel_prefix = bytes(32)
-        state = classify(self.boot_hash.hex())
         if state == 'interrupted':
             print('Interrupted boot. Checking for an intact stock kernel...', flush=True)
             if not (self.match_kernel(MAIN, self.kit.main_kernel) or self.match_kernel(0, self.kit.kernel)):
@@ -348,39 +379,55 @@ class Rescue:
         if self.rom.read(READBACK, BLOCK) != target:
             raise RuntimeError(f'USB verification failed at rescue index {index}')
 
-    def restore(self, mainos=False, after='reboot'):
+    def _restore_boot(self):
+        print('Restoring the factory SPL. Keep USB connected.', flush=True)
+        self.use(self.kit.writer)
+        stock = self.kit.target(BOOT)
+        self.write(BOOT, stock, self.boot_hash)
+        if self.read_boot() != stock:
+            raise RuntimeError('Independent full boot readback failed')
+        self.boot_hash = bytes.fromhex(self.run.factory.JUL.stock_block)
+
+    def restore(self, mainos=False, after='reboot', *, keep_spl=False):
         if after not in AFTER:
             raise ValueError(f'Invalid action after verification: {after}')
         if self.started:
             raise RuntimeError('Rescue session already used')
         self.started = True
-        self.identify()
-        boot_needed = self.boot_hash.hex() != self.run.factory.JUL.stock_block
+        self.identify(mainos=mainos, keep_spl=keep_spl)
+        boot_needed = not keep_spl and self.boot_hash.hex() != self.run.factory.JUL.stock_block
         pairs = [('Recovery', 0, self.kit.writer)]
         if mainos:
             pairs.append(('MainOS', MAIN, self.kit.main_writer))
         print('Checking bad blocks and available space.', flush=True)
         plan = [(name, start, writer, self.partitions(name, start)) for name, start, writer in pairs]
+        if self.repair_first:
+            # An incompatible exact SPL authorizes only a July repair. Check
+            # every selected extent before moving that erase ahead of the pairs.
+            for name, _, _, parts in plan:
+                print(f'Checking {name} readability before SPL repair.', flush=True)
+                for _, positions in parts:
+                    for _ in self.read(positions):
+                        pass
         for start in self.maps:
             self.scan(start)
         try:
+            if self.repair_first:
+                self._restore_boot()
             for name, start, writer, parts in plan:
-                if start == MAIN:
+                if start == MAIN or self.repair_first:
                     self.scan(start)
                 written = self.process(name, start, parts, writer)
                 self.scan(start)
                 if written or boot_needed:
                     self.process(name, start, parts)
                     self.scan(start)
+            if mainos:
+                self.scan(0)
             if sha256(self.read_boot()).digest() != self.boot_hash:
                 raise RuntimeError('Boot changed during rescue')
-            if boot_needed:
-                print('Restoring the factory SPL. Keep USB connected.', flush=True)
-                self.use(self.kit.writer)
-                stock = self.kit.target(BOOT)
-                self.write(BOOT, stock, self.boot_hash)
-                if self.read_boot() != stock:
-                    raise RuntimeError('Independent full boot readback failed')
+            if boot_needed and not self.repair_first:
+                self._restore_boot()
         except (Exception, KeyboardInterrupt):
             if self.may_have_written:
                 print('STOP: restore incomplete or uncertain. Keep USB connected. Do not retry blindly '
@@ -388,7 +435,10 @@ class Rescue:
             raise
         if not self.may_have_written:
             print('All selected stock images already match. No NAND writes.')
-        print('Verified the factory SPL and all selected images.', flush=True)
+        if keep_spl:
+            print('Verified all selected images. The installed SPL is unchanged.', flush=True)
+        else:
+            print('Verified the factory SPL and all selected images.', flush=True)
         command = {'reboot': self.run.REBOOT_RESCUE, 'poweroff': self.run.POWER_OFF_RESCUE,
                    'maskrom': self.run.MASK_ROM_RESCUE}[after]
         try:
@@ -402,7 +452,7 @@ class Rescue:
             print('Unplug USB now. If the Disc stays on, hold Power until the backlight turns off.')
 
 
-def connect(kit, mainos, after='reboot'):
+def connect(kit, mainos, after='reboot', *, keep_spl=False):
     import usb.core
     import usb.util
     import run
@@ -425,7 +475,7 @@ def connect(kit, mainos, after='reboot'):
         rom.load(run.BASE, kit.ddr)
         rom.control(4, run.ENTRY)
         time.sleep(2)
-        Rescue(rom, kit).restore(mainos, after)
+        Rescue(rom, kit).restore(mainos, after, keep_spl=keep_spl)
     finally:
         usb.util.dispose_resources(dev)
 
@@ -434,7 +484,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--verify', action='store_true', help='verify the extracted kit offline, without USB')
-    mode.add_argument('--restore', action='store_true', help='start restoring the factory SPL and Recovery now')
+    mode.add_argument('--restore', action='store_true', help='start restoring Recovery and, by default, the factory SPL')
+    parser.add_argument('--keep-spl', action='store_true', help='with --restore, keep the installed SPL if compatible')
     parser.add_argument('--mainos', action='store_true', help='with --restore, also replace MainOS')
     parser.add_argument('--after', choices=AFTER, help='action after verified restore (default: reboot)')
     args = parser.parse_args()
@@ -443,24 +494,31 @@ def main():
     after = args.after or 'reboot'
     if args.mainos and not args.restore:
         parser.error('Use --restore --mainos to replace MainOS as well.')
+    if args.keep_spl and not args.restore:
+        parser.error('Use --restore --keep-spl to preserve the installed SPL.')
     if not args.verify:
         print('Power off. Hold VOL-, connect one Disc by USB, then release VOL-.\n'
               f'Keep USB connected. After verification: {AFTER[after]}. '
               'The boot selector and userdata are preserved.')
         if not args.restore:
             print('1  Restore factory SPL and Recovery (keep MainOS)\n'
-                  '2  Restore factory SPL, Recovery and MainOS (replaces your OS, no backup)')
-            choice = input('Start restore [1/2, Enter to cancel]: ').strip()
-            if choice not in ('1', '2'):
+                  '2  Restore factory SPL, Recovery and MainOS (replaces your OS, no backup)\n'
+                  '3  Restore Recovery only (keep SPL and MainOS)\n'
+                  '4  Restore Recovery and MainOS (keep SPL, replaces your OS, no backup)')
+            choice = input('Start restore [1/2/3/4, Enter to cancel]: ').strip()
+            if choice not in ('1', '2', '3', '4'):
                 print('Cancelled. No device accessed.')
                 return
-            args.mainos = choice == '2'
+            args.mainos = choice in ('2', '4')
+            args.keep_spl = choice in ('3', '4')
+        if args.keep_spl:
+            print('Keeping the installed SPL. Restore will stop if it is incompatible.')
         if args.mainos:
             print('Replacing MainOS with stock firmware. No automatic backup.')
     kit = verify(ROOT)
     print('Verified package checksums and stock inputs.', flush=True)
     if not args.verify:
-        connect(kit, args.mainos, after)
+        connect(kit, args.mainos, after, keep_spl=args.keep_spl)
 
 
 if __name__ == '__main__':

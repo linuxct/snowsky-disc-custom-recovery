@@ -17,6 +17,12 @@ static struct nand system_slot, selector;
 static unsigned char installed[BLOCK_SIZE_BYTES], incoming[BLOCK_SIZE_BYTES];
 static int recovery, fail_flag = -1, low_power, lose_power, interrupted, bad_boot;
 static int erases, probes, digests, copies, oversized;
+static int unsupported;
+
+const char *image_nand_check(int recovery_slot) {
+    assert(!recovery_slot);
+    return unsupported ? "Unsupported NAND" : NULL;
+}
 
 const char *check_power(void) { return low_power ? "Low power" : NULL; }
 
@@ -239,6 +245,9 @@ int main(void) {
     assert(!rename(MAIN_BACKUPS "/dump", padded));
     assert(os_review(padded + sizeof CARD, 1, sha));
 
+    unsupported = 1;
+    assert(os_apply(INSTALL, 0, b) && !erases && !recovery && install_state() == NO_REQUEST);
+    unsupported = 0;
     fail_flag = 1;
     assert(os_apply(INSTALL, 0, b) && !erases && install_state() == CHECKING);
     assert(!os_boot_main() && install_state() == NO_REQUEST);

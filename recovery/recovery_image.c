@@ -6,6 +6,7 @@
 #include <linux/magic.h>
 #include <sys/statfs.h>
 #include <sys/statvfs.h>
+#include "actions.h"
 #include "card.h"
 #include "device.h"
 #include "snapshot.h"
@@ -90,6 +91,7 @@ const char *recovery_restore(const struct image *img) {
     if (!ram_root()) return "Recovery not running in RAM";
     if (install_state() != NO_REQUEST) return "OS installation pending";
     const char *err = recovery_check(img);
+    if (!err) err = image_nand_check(1);
     if (!err) err = image_check_written_main();
     /* The selector shares the engine buffers with nand_flash: switch and
      * verify it outside the erase callback. Leave MainOS selected on retry. */

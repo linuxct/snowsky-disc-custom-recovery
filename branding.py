@@ -10,14 +10,13 @@ import zlib
 from cairosvg import svg2png
 from PIL import Image
 
+from kernel_nand import DEST, unpack
 from ota import STOCK_KERNEL, verified_inputs
 
 KERNEL = Path('recovery/recovery-kernel.bin')
 PREVIEW = Path('.build/recovery/splash.png')
 SIDE = 360
 FRAME = SIDE * SIDE * 4
-LOAD = 0x80f00000
-DEST = 0x80010000
 # Identify the original upside-down 'Updating about 2 mins' frame, not
 # a particular OTA, kernel address or arbitrary region of opaque pixels.
 FACTORY_FRAME = 'af3013c87de6f163791a46a8b3a099092f1d84afc030bd2c4f4750bc0ab20a93'
@@ -34,32 +33,6 @@ def artwork():
 
 def pixels(canvas):
     return canvas.transpose(Image.Transpose.ROTATE_180).tobytes('raw', 'BGRA')
-
-
-def unpack(image):
-    if not 192 <= len(image) <= 8 << 20:
-        raise ValueError('Invalid Recovery uImage size')
-    magic, hcrc, _, size, load, entry, crc, kind = struct.unpack_from('>8I', image)
-    if (magic, size, load, entry, kind) != (0x27051956, len(image) - 64, LOAD, LOAD, 0x05050200):
-        raise ValueError('Expected an uncompressed DISC MIPS/Linux uImage')
-    if (zlib.crc32(image[:4] + bytes(4) + image[8:64]) != hcrc or
-            zlib.crc32(memoryview(image)[64:]) != crc):
-        raise ValueError('Recovery uImage CRC mismatch')
-
-    # The stub loads a0 (gzip pointer), a1 (bounded input bytes) and a2
-    # (Linux load address) with lui/addiu, lui/ori and lui respectively.
-    a, b, c, d, e = struct.unpack_from('<5I', image, 64 + 0x34)
-    if (a >> 16, b >> 16, c >> 16, d >> 16, e) != (0x3c04, 0x2484, 0x3c05, 0x34a5, 0x3c068001):
-        raise ValueError('Unknown DISC kernel decompressor')
-    start = 64 + ((a & 0xffff) << 16) + ((b & 0xffff) ^ 0x8000) - 0x8000 - LOAD
-    end = start + ((c & 0xffff) << 16) + (d & 0xffff)
-    if not 192 <= start < end <= len(image) or any(image[end:]):
-        raise ValueError('Unexpected gzip extent or nonempty uImage trailer')
-    decoder = zlib.decompressobj(31)
-    body = decoder.decompress(memoryview(image)[start:end], LOAD - DEST)
-    if not decoder.eof or any(decoder.unused_data) or len(body) >= LOAD - DEST:
-        raise ValueError('Unsafe or ambiguous Linux payload')
-    return start, end, body
 
 
 def bitmap(body):

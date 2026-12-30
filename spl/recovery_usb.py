@@ -40,10 +40,10 @@ def check_device(result, flag, chip):
 
 
 def check_boot(rom, chip=0):
-    result, _, digest = run.read_mtd0(rom, chip)
+    result, _, digest = run.read_mtd0(rom, chip, preserve=True)
     # The verified Custom SPL treats the exact factory backup record as
     # MainOS, never as a pending Recovery request. Do not normalize the flag.
-    if result.flag == run.BACKUP and digest != run.factory.profile(digest).custom:
+    if result.flag == run.BACKUP and not any(digest == rev.custom for rev in run.factory.PROFILES):
         raise RuntimeError('Factory backup record requires the verified Custom SPL')
     flag, chip = result.flag, result.chip
     check_device(result, flag, chip)

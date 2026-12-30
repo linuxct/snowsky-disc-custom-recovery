@@ -252,6 +252,7 @@ static const char *apply_selection(struct request *req, const char *relative, in
     if (memcmp(approved, img.sha, SHA_LEN) || (pinned_size && img.size != pinned_size))
         err = "Image changed on SD";
     if (!err && restore && !pinned_size) err = check_rollback(req, &img);
+    if (!err) err = image_nand_check(0);
 
     struct nand *target = NULL, *ota = NULL;
     if (!err) err = nand_open(&ota, PART_OTA, stderr);

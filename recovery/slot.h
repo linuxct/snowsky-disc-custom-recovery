@@ -4,7 +4,7 @@
 #ifndef DISC_SLOT_H
 #define DISC_SLOT_H
 #include "boot-flag.h"
-#include "backup.h"
+#include "actions.h"
 
 enum slot_action { CHECK, INSTALL, INSTALL_AND_BOOT, RESTORE_STOCK };
 
@@ -67,6 +67,7 @@ static const char *offline_recovery(enum slot_action action, const char *package
         if (lstat(CARD "/disc-install.log", &st) ? errno != ENOENT :
             (!S_ISREG(st.st_mode) || st.st_nlink != 1)) err = "Unsafe installer log";
         if (!err) err = check_power();
+        if (!err) err = image_nand_check(1);
         if (!err) err = nand_open(&ota, PART_OTA, installer_log());
         /* Leave a working default boot path throughout the mtd4 erase.
          * Never silently cancel an OTA or an interrupted MainOS install. */

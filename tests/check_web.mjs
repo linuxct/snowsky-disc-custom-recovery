@@ -54,6 +54,21 @@ for (const {images, tag} of versions) {
     await full.verifyFiles();
     const altered = structuredClone(images);
     altered.mainKernel.sha256 = 'f'.repeat(64);
-    for (const includeMainOS of [false, true]) assert.throws(() => createStockRescue({images: altered, includeMainOS}), /mixed/);
-    console.log(`Verified both stock rescue scopes for FiiO ${tag}`);
+    for (const includeMainOS of [false, true]) {
+        const stock = includeMainOS ? full : repair;
+        const keep = createStockRescue({images, includeMainOS, includeSPL: false});
+        assert.deepEqual(keep.targets, stock.targets.filter(key => key !== 'spl'));
+        // No block-zero repair means no extra MainOS kernel identity download.
+        assert.equal(keep.downloadBytes, images.recovery.size + images.recoveryKernel.size +
+            (includeMainOS ? images.mainos.size + images.mainKernel.size : 0));
+        await keep.verifyFiles();
+        for (const includeSPL of [false, true]) {
+            assert.throws(() => createStockRescue({images: altered, includeMainOS, includeSPL}), /mixed/);
+            for (const afterFlash of ['reboot', 'poweroff', 'maskrom']) {
+                const job = createStockRescue({images, includeMainOS, includeSPL, afterFlash});
+                assert.deepEqual(job.targets, includeSPL ? stock.targets : keep.targets);
+            }
+        }
+    }
+    console.log(`Verified all four stock rescue scopes for FiiO ${tag}`);
 }

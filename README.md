@@ -40,11 +40,22 @@ The SPL build is independent of the installed firmware. SDCR checks the **whole 
 | 2025-12-19 | `55653576e5fc` | `89b8c943b1ea` | 20 of 21, excluding `E5B2` |
 | 2026-07-24 | `3a3c248bacb6` | `eaff1050385e` | All 21, including `E5B2` |
 
-**Install Custom SPL** and the USB installer apply the same 204-byte patch to either original. They keep its FiiO revision and NAND driver. To remove the shortcut, restore the matching stock backup. You can upgrade December to July, but you can't restore December over July. [Emergency rescue](#emergency-rescue) always restores July stock, even with an older MainOS.
+**Install Custom SPL** and the USB installer apply the same 204-byte patch to either original. To remove the shortcut, restore the matching stock backup. You can upgrade December to July, but not downgrade.
 
-**Unknown SPL?** In SDCR, choose **Backup → SPL → Save backup**. If all 2 MiB read cleanly, SDCR saves a verified copy to `backup/SPL/` on the SD card. It won’t patch or replace an unknown SPL, or restore an unknown backup.
+**Third-party SPL?** Choose **SDCR only** or **Keep current SPL** over USB. Recovery and MainOS can be installed without replacing a modified December or July bootloader. The flasher checks the boot header, checksums, build signature, NAND table, partition layout and erased tail. This doesn't prove that a third-party modification works. It never gives permission to patch or replace it.
+
+**Unknown SPL or NAND?** In SDCR, choose **Backup → SPL → Save backup**. The installer applet also offers **Backup SPL → Save backup** from stock MainOS, without installing SDCR first. A clean physical read saves a verified 2 MiB copy to `backup/SPL/` on the SD card. Neither a backup nor its checksum authorizes a bootloader write.
 
 Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the `.bin` file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump. Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for sharing the July SPL in [flasher issue #1](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1).
+
+<details>
+<summary>Adding support for a new NAND or SPL</summary>
+
+Check both FiiO kernels independently. The build compares their 256 MiB device registrations, geometry and ECC callbacks against the reviewed NAND profiles. A new USB profile also needs verified cache addressing, plane selection and bad-block handling. Kernel support alone never enables a raw USB driver or an SPL write.
+
+Verify a clean stock dump and its ROM checksums, partition layout, READID table, selector entry points and cache widths before adding a revision. Pin both complete images and their first blocks, update the compatibility matrices in both projects, and run `python3 spl/identities.py "$SPL_STOCK_DEC" "$SPL_STOCK"` with the current verified inputs. Test the factory and patched boot paths, interrupted writes, upgrade and downgrade cases in emulation and then on hardware. Never submit the device dump in a commit.
+
+</details>
 
 ## Firmware and backups
 
@@ -59,10 +70,10 @@ Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/i
 **[Open the WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/)** in Chrome on a computer or an Android device with USB host support. Use a data cable and stable power. On Windows, use [Zadig](https://zadig.akeo.ie/) to install **WinUSB** for the Mask ROM device **`A108:EAEF`** only.
 
 1. Power off the DISC. Hold **VOL−**, connect USB, then release VOL−. The screen stays blank in Mask ROM. Disconnect other DISC players.
-2. Choose a FiiO firmware. **SPL and Recovery** keeps your installed OS. **SPL, Recovery and MainOS** also replaces it, without a backup.
+2. Choose a FiiO firmware and whether to replace MainOS as well as Recovery. Rescue makes no backup. Check **Keep current SPL** to leave the bootloader untouched.
 3. Click **Restore via USB** and choose the USB device. **Restoration starts immediately.** Keep the tab open and USB connected until verification finishes.
 
-> Experimental. Rescue restores the **July 2026 factory SPL**. It skips marked bad blocks in each kernel and filesystem, then verifies the complete images. It stops on an unknown layout or chip, changed block map, insufficient space or unreadable required data. The SPL cannot be relocated. An interrupted SPL needs a recognized partial write and a matching stock kernel. Rescue doesn't write userdata, the device address or the boot selector. A pending update can still run.
+> By default, rescue restores the **July 2026 factory SPL**. If a requested SPL replacement is unsafe, rescue stops before writing anything. An interrupted SPL needs a recognized partial write and a matching stock kernel. Rescue never writes userdata, the device address or the boot selector. A pending update can still run.
 
 The installer and rescue pages use the same [Ingenic X2000 Web Flasher](https://github.com/linuxct/ingenic-x2000-web-flasher). The installer accepts only a verified SDCR release and the optional custom SPL. Rescue restores stock firmware.
 
@@ -88,9 +99,9 @@ python -m pip install pyusb==1.3.1 libusb-package
 rescue.cmd
 ```
 
-Choose **1** to restore SPL and Recovery or **2** to also replace MainOS. The selection starts the restore. To skip the menu, use `--restore` or `--restore --mainos`. `--verify` checks the package offline without accessing USB.
+Choose **1** for factory SPL and Recovery or **2** to also replace MainOS. **3** and **4** do the same without touching the SPL. Choosing starts the restore. From the command line, use `--restore` with optional `--mainos` and `--keep-spl`. `--verify` checks the package offline without accessing USB.
 
-Both methods check available space first, replace only differing blocks, verify each write and check the complete images. The SPL is written last, only if needed.
+Both methods check the chip, layout and available space first. They skip marked bad blocks in kernels and filesystems, replace only differing blocks, verify each write and independently check the complete images. SPL block zero cannot be relocated. If the installed factory revision is incompatible with the chip, a full rescue must repair it first.
 
 **After verification**, the DISC restarts normally by default (MainOS unless Recovery is pending). You can choose **Power off** or **Mask ROM** instead, or pass `--after poweroff` or `--after maskrom` to the script. USB can keep the DISC powered after a shutdown request. Unplug it when the flasher says to. If the backlight stays on, hold Power until it turns off.
 

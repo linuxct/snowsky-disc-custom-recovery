@@ -67,6 +67,26 @@ class RecoveryBoard(Board):
 
 
 class BootSelection(unittest.TestCase):
+    def test_modified_factory_code_is_accepted_only_for_preservation(self):
+        image = bytes(run.IMAGE_BYTES)
+        self.enterContext(patch.object(run, 'KERNEL_SHA', sha256(image).hexdigest()))
+        self.enterContext(patch.object(run.time, 'sleep', lambda seconds: None))
+        for rev in run.factory.PROFILES:
+            original = run.factory.read_stock(source_for(rev))
+            b = BootBoard(original)
+            b.set_kernel(image)
+            b.boot[0x1840] ^= 1
+            b.boot[9] = run.factory.crc7(b.boot[0x800:rev.end])
+            b.boot[15] = run.factory.crc7(b.boot[:15])
+            rom = run.Rom(b)
+            with self.assertRaisesRegex(RuntimeError, 'Unknown mtd0'):
+                run.read_mtd0(rom)
+            self.assertEqual(rec.check_boot(rom), (sha256(b.boot).hexdigest(), run.MAIN, b.id))
+            b.boot[-1] = 0
+            with self.assertRaises(RuntimeError):
+                rec.check_boot(rom)
+            self.assertFalse(b.changes)
+
     def test_backup_record_requires_the_correct_custom_selector(self):
         image = bytes(run.IMAGE_BYTES)
         self.enterContext(patch.object(run, 'KERNEL_SHA', sha256(image).hexdigest()))

@@ -27,7 +27,7 @@ static enum fault {
     OK, CORRECTED, NAME, RAW_NODE, SIZE, PAGE, ERASE_SIZE, NO_DIRECT, VIEW_NODE, ROOT,
     WRITABLE, NO_MAP, ALL_BAD, CHANGED_MAP, NO_STATS, RAW_ECC, VIEW_ECC, RAW_SHORT,
     VIEW_SHORT, WRONG_ORDER, TAIL_MISMATCH, OUTPUT_FULL,
-    NO_MARKER, PENDING, NO_MAIN, LOW_POWER, BAD_FLAG, BUSY, LATE_POWER, LATE_PENDING,
+    NO_MARKER, PENDING, NO_MAIN, UNKNOWN_NAND, LOW_POWER, BAD_FLAG, BUSY, LATE_POWER, LATE_PENDING,
     ERASE_FAIL, BAD_BOOT_READ
 } fault;
 static int raw_open, view_open, ota_open, ram, restoring;
@@ -213,6 +213,11 @@ static ssize_t test_pwrite(int fd, const void *buf, size_t len, off_t pos) {
     return len;
 }
 
+const char *image_nand_check(int recovery_slot) {
+    assert(recovery_slot);
+    return fault == UNKNOWN_NAND ? "Unexpected NAND" : NULL;
+}
+
 enum install_state install_state(void) {
     return fault == PENDING || (fault == LATE_PENDING && flag_written) ? RUNNING : NO_REQUEST;
 }
@@ -298,6 +303,7 @@ static void restore(const struct image *img, enum fault which, int success, int 
         }
     } else if (which != ERASE_FAIL && which != BAD_BOOT_READ) {
         assert(!erases && !writes);
+        if (which == UNKNOWN_NAND) assert(!flag_written);
     }
     restoring = 0;
 }

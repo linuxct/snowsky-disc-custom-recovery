@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import sys
@@ -46,6 +47,56 @@ START, END = 0x2940, 0x2a0c
 CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
 
 
+def _read_matrix():
+    # The same positive allowlist is compiled into both RAM writers and Linux.
+    text = Path(__file__).with_name('boot-matrix.h').read_text('ascii')
+    masks = re.findall(r'^#define DISC_SPL_(0x[0-9a-f]{4}) ([0-3])u$', text, re.M)
+    coverage = {int(chip, 16): int(mask) for chip, mask in masks}
+    layouts = dict(re.findall(r'^#define DISC_(DEC|JUL)_LAYOUT \{([^}]+)\}$', text, re.M))
+    fingerprints = tuple(bytes(int(b, 16) for b in layouts[name].split(',')) for name in ('DEC', 'JUL'))
+    if (not masks or len(masks) != len(coverage) or len(set(fingerprints)) != len(PROFILES)
+            or any(len(digest) != 32 for digest in fingerprints)):
+        raise ValueError('Invalid SPL compatibility matrix')
+    return coverage, fingerprints
+
+
+COVERAGE, LAYOUTS = _read_matrix()
+
+
+def support_mask(chip):
+    return COVERAGE.get(chip, 0)
+
+
+def supports(rev, chip):
+    return bool(support_mask(chip) & (1 << PROFILES.index(rev)))
+
+
+def layout_hash(first):
+    """Fingerprint immutable boot metadata, not executable code or the two CRCs it changes."""
+    data = memoryview(first)
+    header = bytearray(data[:0x800])
+    header[CODE_CRC] = header[HEAD_CRC] = 0
+    digest = hashlib.sha256(header)
+    digest.update(data[0x3809:0x3834])  # complete build signature
+    digest.update(data[0x3e50:0x20000])  # READID, Cloner layout and padding
+    return digest.digest()
+
+
+def derivative(first, chip):
+    """Classify a boot block only for retaining it. Never authorize a patch or restore."""
+    if len(first) != 0x20000:
+        return None
+    try:
+        check_crcs(first)
+    except ValueError:
+        return None
+    fingerprint = layout_hash(first)
+    for rev, expected in zip(PROFILES, LAYOUTS):
+        if fingerprint == expected and supports(rev, chip):
+            return rev
+    return None
+
+
 def patch_metadata():
     fields = {}
     for rev in PROFILES:
@@ -70,11 +121,21 @@ def body_end(image):
     return end
 
 
+def boot_widths(image):
+    """READ FROM CACHE address width for each 2048-byte-page READID entry."""
+    widths = {}
+    for page, vendor, device, flags in struct.iter_unpack('<HHHH4x', memoryview(image)[0x3e50:body_end(image)]):
+        if page != 2048 or vendor >= 256 or device >= 256:
+            continue
+        chip = vendor << 8 | device
+        if chip in widths:
+            raise ValueError(f'Ambiguous SPL READID {chip:04x}')
+        widths[chip] = flags & 3
+    return widths
+
+
 def boot_chips(image):
-    """IDs in the verified factory SPL's 2048-byte page table."""
-    entries = struct.iter_unpack('<HHHH4x', memoryview(image)[0x3e50:body_end(image)])
-    return {vendor << 8 | device for page, vendor, device, _ in entries
-            if page == 2048 and vendor < 256 and device < 256}
+    return set(boot_widths(image))
 
 
 def crc7(data):

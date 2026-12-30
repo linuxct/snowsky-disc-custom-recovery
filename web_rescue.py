@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+import kernel_nand
 import ota
 import pack_rescue
 import web_install
@@ -40,18 +41,17 @@ def firmware(release, latest, discfw, dest):
         root = Path(tmp)
         pack_rescue.stage(root, discfw)
         kit = rescue.verify(root)
-        profiles = {int(row[5:11], 16) for row in (root / 'spl/nand_profiles.h').read_text().splitlines()
-                    if row.startswith('NAND(')}
-        chips = profiles & factory.boot_chips(kit.boot)
-        if len(chips) != 21 or chips != profiles or sha256(kit.boot).hexdigest() != factory.JUL.stock:
-            raise ValueError('Unreviewed factory NAND profiles')
+        if sha256(kit.boot).hexdigest() != factory.JUL.stock:
+            raise ValueError('Unexpected factory SPL target')
         if latest:
             shutil.copyfile(root / 'sources.txt', dest / 'sources.txt')
         info = ota.verified_inputs()
         images = {'spl': kit.boot, 'recoveryKernel': kit.kernel, 'recovery': kit.rootfs,
                   'mainKernel': kit.main_kernel, 'mainos': kit.main_rootfs}
-        return {'tag': tag, 'recovery': info['recovery_version'], 'ota': info['ota_sha'],
-                'images': {key: publish(data, dest / 'data') for key, data in images.items()}}
+        version = {'tag': tag, 'recovery': info['recovery_version'], 'ota': info['ota_sha'],
+                   'images': {key: publish(data, dest / 'data') for key, data in images.items()}}
+        return version, {**version['images'],
+                         'nandIds': {'recovery': info['recovery_nand'], 'mainos': info['main_nand']}}
 
 
 def build_flasher(root, revision):
@@ -59,6 +59,9 @@ def build_flasher(root, revision):
     src.mkdir()
     subprocess.run(['tar', '-xzf', ota.BUILD / f'x2000-{revision}.tar.gz', '--strip-components=1',
                     '-C', src], check=True)
+    if (kernel_nand.profiles(src / 'device/nand_profiles.h') != kernel_nand.profiles() or
+            (src / 'device/boot-matrix.h').read_bytes() != Path('spl/boot-matrix.h').read_bytes()):
+        raise ValueError('USB and SDCR disagree on NAND or SPL compatibility')
     # Exercise the actual linked RAM programs with the same compiler, factory
     # boot identity and selector as this release. No firmware enters the JS.
     env = dict(os.environ, SPL_SELECTOR=str(factory.SELECTOR.resolve()))
@@ -130,15 +133,15 @@ def build(discfw, releases, revision):
         dest = Path(tmp) / 'rescue'
         (dest / 'data').mkdir(parents=True)
         # Last OTA staged is also the one bundled with the offline launchers.
-        versions = [firmware(r, r is stable[0], discfw, dest) for r in reversed(stable)]
+        staged = [firmware(r, r is stable[0], discfw, dest) for r in reversed(stable)]
         pack_rescue.package(discfw)
         for path in (pack_rescue.OUTPUT, pack_rescue.OUTPUT.with_suffix('.zip.sha256')):
             shutil.copyfile(path, dest / path.name)
         src = build_flasher(Path(tmp), revision)
-        versions.reverse()
-        rescue_id = bundle(src, dest, revision, versions, [v['images'] for v in versions])
+        versions, profiles = zip(*reversed(staged))
+        rescue_id = bundle(src, dest, revision, versions, profiles)
         install_id = bundle(src, install, revision, [version], [profile])
-        # Do not publish either page if any of the four plans failed to verify.
+        # Publish only after every plan on both pages has verified.
         for directory, build_id in ((dest, rescue_id), (install, install_id)):
             output = ota.BUILD / f'{directory.name}-web'
             if output.exists():

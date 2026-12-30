@@ -11,7 +11,7 @@ OTA_INFO := $(R)/ota.json
 OTA_PYTHON := PYTHONPATH=.build/firmware-archive/scripts python3
 RECOVERY := recovery/recovery-rootfs.squashfs
 ABI := -EL -march=mips32r2 -mabi=32 -mhard-float -mfp64 -mnan=2008
-RFLAGS := -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Os -ffunction-sections -fdata-sections -Irecovery -I$(ENG) -I$(R)
+RFLAGS := -std=gnu11 -D_FILE_OFFSET_BITS=64 -Wall -Wextra -Werror -Os -ffunction-sections -fdata-sections -Irecovery -I$(ENG) -I$(R) -Ispl
 UIFLAGS := -I$(SDK)/lvgl/include -I$(SDK)/lvgl/include/lvgl/src -I$(SDK)/freetype/include/freetype2 \
            -I$(DRIVERS) -I$(DRIVERS)/display -I$(DRIVERS)/indev -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE \
            -DMAKE_SCREEN_RESOLUTION=2 -DMAKE_FBIO_WAITFORVSYNC -DLV_MAKE_BY_MIPS
@@ -23,7 +23,7 @@ RSRC := recovery/main.c recovery/menu.c recovery/view.c recovery/storage.c recov
 LZO := .build/lzo-2.10
 INSPECT := recovery/inspect.c $(LZO)/minilzo/minilzo.c
 LZOFLAGS := -I$(LZO)/minilzo -I$(LZO)/include/lzo
-RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h spl/nand_profiles.h recovery/recovery.mk
+RHEAD := $(wildcard recovery/*.h) $(R)/custom-spl.h spl/nand_profiles.h spl/boot-matrix.h recovery/recovery.mk
 HOSTCC ?= cc
 
 .PHONY: recovery recovery-test
@@ -40,7 +40,7 @@ $(OTA_INFO) .build/stock-recovery.squashfs $(STOCK_KERNEL) .build/stock-main-ker
 	$(OTA_PYTHON) ota.py
 	if [[ "$(STOCK)" != .build/stock-recovery.squashfs ]]; then cmp "$(STOCK)" .build/stock-recovery.squashfs; fi
 
-$(RECOVERY_KERNEL): $(STOCK_KERNEL) $(OTA_INFO) branding.py assets/icon.svg assets/logo.svg
+$(RECOVERY_KERNEL): $(STOCK_KERNEL) $(OTA_INFO) branding.py kernel_nand.py assets/icon.svg assets/logo.svg
 	$(OTA_PYTHON) branding.py
 
 .PHONY: kernel-test
@@ -84,10 +84,8 @@ $(LZO)/minilzo/minilzo.c:
 	echo "c0f892943208266f9b6543b3ae308fab6284c5c90e627931446fb49b4221a072  $$tmp" | sha256sum -c -; \
 	tar -xzf "$$tmp" -C .build lzo-2.10/include lzo-2.10/minilzo lzo-2.10/COPYING
 
-$(R)/stock-id.h: $(STOCK) $(OTA_INFO)
-	set -e; sha=$$(sha256sum "$<"); size=$$(stat -Lc %s "$<"); \
-	printf '#define RECOVERY_STOCK_SHA "%s"\n#define RECOVERY_STOCK_BYTES %su\n' \
-		"$${sha%% *}" "$$size" > $@
+$(R)/stock-id.h: $(STOCK) $(OTA_INFO) kernel_nand.py ota.py
+	$(OTA_PYTHON) ota.py --header "$<" > $@
 
 $(R)/linuxrc: recovery/linuxrc.c recovery/recovery.mk | $(R)/inputs
 	$(CC) $(ABI) $(RFLAGS) -s $< -o $@
@@ -103,8 +101,8 @@ $(R)/package.h: $(RECOVERY) $(STOCK)
 	printf '#define PACKAGE_SHA "%s"\n#define STOCK_SHA "%s"\n#define STOCK_SIZE %su\n' \
 		"$${package%% *}" "$${stock%% *}" "$$size" > $@
 
-$(R)/disc-install-recovery: recovery/offline.c recovery/slot.h recovery/boot-flag.h recovery/backup.c recovery/backup.h recovery/card.h $(R)/package.h $(R)/inputs recovery/recovery.mk
-	$(CC) $(ABI) $(RFLAGS) -s $< recovery/backup.c $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
+$(R)/disc-install-recovery: recovery/offline.c recovery/boot.c recovery/backup.c $(RHEAD) $(R)/stock-id.h $(R)/package.h $(R)/inputs
+	$(CC) $(ABI) $(RFLAGS) -s $< recovery/boot.c recovery/backup.c $(ENG)/device.c $(ENG)/gpio.c $(ENG)/squash.c $(RLINK) -o $@
 
 HOST_TESTS := $(addprefix $(R)/test_,input rtc backup actions storage linux_spl slot nand power image linuxrc recovery_image userdata)
 HOSTLINK := -Wl,--gc-sections -lcrypto
@@ -131,7 +129,7 @@ $(R)/test_recovery_image: tests/test_recovery_image.c recovery/recovery_image.c 
 $(R)/test_userdata: tests/test_userdata.c recovery/userdata.c $(RHEAD) $(R)/inputs
 	$(HOSTCC) $(RFLAGS) $< $(ENG)/squash.c $(HOSTLINK) -o $@
 
-$(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c recovery/backup.c $(RHEAD) $(R)/inputs
+$(R)/test_linux_spl: tests/test_linux_spl.c recovery/boot.c recovery/backup.c $(RHEAD) $(R)/stock-id.h $(R)/inputs
 	$(HOSTCC) $(RFLAGS) -DCARD='"."' $< recovery/backup.c $(ENG)/squash.c $(HOSTLINK) -o $@
 
 $(R)/test_slot: tests/test_slot.c recovery/slot.h recovery/boot-flag.h recovery/backup.h recovery/backup.c recovery/card.h $(R)/inputs recovery/recovery.mk

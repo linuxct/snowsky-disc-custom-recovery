@@ -7,6 +7,7 @@ const field = id => panel.querySelector(`#${id}`);
 const operation = panel.dataset.operation;
 const install = operation === 'install';
 const firmware = field('firmware'), scope = field('scope'), extra = field(install ? 'spl' : 'mainos');
+const keepSPL = install ? null : field('keep-spl');
 const action = field('rescue-action'), size = field('rescue-size');
 const afterFlash = field('after-flash');
 const requests = {reboot: 'Reboot', poweroff: 'Power off', maskrom: 'Mask ROM restart'};
@@ -25,25 +26,29 @@ function progress({message, current, total}) {
 }
 
 function plans({tag, recovery, firmware, images}) {
-    const create = (extended, finish = 'reboot') => install ?
-        createRecoveryInstall({images, includeSPL: extended, afterFlash: finish}) :
-        createStockRescue({images, includeMainOS: extended, afterFlash: finish});
+    const create = (extended, keep, afterFlash = 'reboot') => install ?
+        createRecoveryInstall({images, includeSPL: extended, afterFlash}) :
+        createStockRescue({images, includeMainOS: extended, includeSPL: !keep, afterFlash});
     return {
         tag, label: install ? `${tag} · Based on FiiO ${firmware}` : `FiiO ${tag} · Recovery v${recovery}`,
-        create, standard: create(false), extended: create(true),
+        create, standard: create(false, false), extended: create(true, false),
+        keep: install ? null : create(false, true), keepExtended: install ? null : create(true, true),
     };
 }
 
 function selected(finish = 'reboot') {
     const version = versions[firmware.selectedIndex];
-    if (finish !== 'reboot') return version.create(extra.checked, finish);
+    if (finish !== 'reboot') return version.create(extra.checked, keepSPL?.checked, finish);
+    if (keepSPL?.checked) return extra.checked ? version.keepExtended : version.keep;
     return extra.checked ? version.extended : version.standard;
 }
 
 function instruction() {
     if (!supported) return install ? 'Open this page directly in Google Chrome with WebUSB enabled.' :
         'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.';
-    if (!install) return 'Selecting the Disc starts the restore. Keep it connected until the restore finishes.';
+    if (!install) return keepSPL.checked ?
+        'Selecting the Disc starts the restore without writing the SPL. Keep USB connected.' :
+        'Selecting the Disc starts the restore, including the July 2026 SPL. Keep USB connected.';
     return extra.checked ? 'Keep the Disc connected. If the bootloader update is interrupted, the Disc may not boot.' :
         'This replaces Recovery, not MainOS. Keep the Disc connected until installation finishes.';
 }
@@ -139,6 +144,7 @@ try {
     firmware.replaceChildren(...versions.map(v => new Option(v.label, v.tag)));
     firmware.selectedIndex = 0;
     field('recovery').checked = true;
+    if (keepSPL) keepSPL.checked = false;
     if (afterFlash) {
         afterFlash.value = 'reboot';
         afterFlash.closest('details').hidden = false;

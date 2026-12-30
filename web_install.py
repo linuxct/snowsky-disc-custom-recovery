@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from kernel_nand import id_list, reviewed_ids
 from rescue import rescue
 from spl import factory
 
@@ -27,6 +28,8 @@ PROFILES = Path(__file__).resolve().parent / 'spl/nand_profiles.h'
 # and rescue files; never use its December kit as the website's rescue payload.
 FIRST_RELEASE = '81d062529c61a75de416e03e2a612b8daf93f689'
 FIRST_PROFILES = '5c7d3f54ed509642a80bbf5a83972c0dd99a57d96b46ddd4732ad1f9dabe8dca'
+# The early dual-SPL kits used the same drivers but a chip-specific SPL exception.
+DUAL_PROFILES = 'f75a42dd56cb9962e2ded256a0a5ca64d0d6d76d04040309c03b585500f383fa'
 
 
 def download(url, size, path):
@@ -97,7 +100,8 @@ def stock_profile(directory, info, hashes, kernel_size):
         if kit.getinfo('stock-boot.bin').file_size != factory.MTD0_SIZE:
             raise ValueError('Unexpected factory SPL size')
         (directory / 'stock-boot.bin').write_bytes(kit.read('stock-boot.bin'))
-        profile_size = 1823 if info['NAND_PROFILES_SHA256'] == FIRST_PROFILES else PROFILES.stat().st_size
+        profile_size = {FIRST_PROFILES: 1823, DUAL_PROFILES: 1731}.get(info['NAND_PROFILES_SHA256'],
+                                                                     PROFILES.stat().st_size)
         for name, length, digest in (('spl/nand_profiles.h', profile_size, info['NAND_PROFILES_SHA256']),
                                      (STOCK_KERNEL, kernel_size, hashes[STOCK_KERNEL])):
             with kit.open(name) as src:
@@ -126,7 +130,12 @@ def stage(release, revision, dest, publish, stock_boot):
         recovery = int(info['RECOVERY_VERSION'])
         legacy = revision == FIRST_RELEASE and release['tag_name'] == 'v0.1.0'
         expected = factory.DEC if legacy else factory.JUL
-        nand = FIRST_PROFILES if legacy else sha256(PROFILES.read_bytes()).hexdigest()
+        if legacy:
+            nand = FIRST_PROFILES
+        elif release['tag_name'] in ('v0.2.0', 'v0.2.1'):
+            nand = DUAL_PROFILES
+        else:
+            nand = sha256(PROFILES.read_bytes()).hexdigest()
         if not legacy and any(info.get(k) != v for k, v in factory.patch_metadata().items()):
             raise ValueError('SDCR release is missing a verified SPL profile')
         if (not re.fullmatch(r'[0-9]+\.[0-9]{2}', firmware) or recovery <= 0 or
@@ -151,8 +160,13 @@ def stage(release, revision, dest, publish, stock_boot):
         if info['SDCR_KERNEL_SHA256'] != hashes[KERNEL]:
             raise ValueError('SDCR kernel identity mismatch')
         rescue.check_pair('SDCR', kernel, root, LIMITS[ROOTFS], hashes[KERNEL], hashes[ROOTFS])
+        ids = reviewed_ids(kernel)
+        if (ids != reviewed_ids((directory / STOCK_KERNEL).read_bytes()) or
+                (nand not in (FIRST_PROFILES, DUAL_PROFILES) and info.get('RECOVERY_NAND_IDS') != id_list(ids))):
+            raise ValueError('SDCR NAND coverage disagrees with stock Recovery or release manifest')
         boot.replace(stock_boot)
 
     images = {'recovery': publish(root, dest / 'data'), 'recoveryKernel': publish(kernel, dest / 'data')}
     version = {'tag': release['tag_name'], 'firmware': firmware, 'recovery': recovery, 'images': images}
-    return version, {**images, 'stock': stock, 'selector': b64encode(selector).decode('ascii')}
+    return version, {**images, 'stock': stock, 'selector': b64encode(selector).decode('ascii'),
+                     'nandIds': {'recovery': ids}}

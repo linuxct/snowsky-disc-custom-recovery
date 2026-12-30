@@ -197,12 +197,12 @@ static void reset(enum fault which) {
 }
 
 static void gates(void) {
-    enum nand_support support;
+    unsigned support;
     memcpy(boot, "123456789", 9);
     assert(crc7(0, 9) == 0x75);
-    assert(!check_nand_profile(64, &support) && support == BOTH_REVISIONS);
+    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_JUL));
     probe = PROBE PROBE;
-    assert(!check_nand_profile(64, &support) && support == BOTH_REVISIONS);
+    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_JUL));
     assert(check_nand_profile(128, &support));
     strength = "3\n";
     assert(spl_apply(fixture_stock) && !reads && !erases);
@@ -232,7 +232,9 @@ static void gates(void) {
     assert(!check_nand_profile(64, &support) && !check_nand_profile(128, &support));
     strength = "7\n";
     assert(!check_nand_profile(64, &support) && check_nand_profile(32, &support));
-    assert(!check_nand_profile(128, &support) && support == POSSIBLY_JULY_ONLY);
+    assert(!check_nand_profile(128, &support) && support == DISC_JUL);
+    assert(transition(BOOT_JUL_STOCK, BOOT_JUL_CUSTOM, 0));
+    assert(transition(BOOT_DEC_STOCK, BOOT_JUL_STOCK, DISC_DEC));
     assert(transition(BOOT_DEC_STOCK, BOOT_DEC_CUSTOM, support));
     assert(!transition(BOOT_JUL_STOCK, BOOT_JUL_CUSTOM, support));
     probe = "<6>early probe already rotated out\n";
@@ -298,7 +300,14 @@ static void unknown_backup(int have_stock) {
     /* Leave the header, selector and entire physical tail intact. */
     chip[BLOCK_SIZE_BYTES - 1] ^= 1;
     assert(!hash_block(chip, sizeof chip, expected) && pinned(expected) == BOOT_UNKNOWN);
+    probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xfa, id_device = 0xce\n";
+    strength = NULL;
     assert(!spl_backup(&live, sha) && live == BOOT_UNKNOWN && !write_opens);
+    assert(image_nand_check(0) && image_nand_check(1) && spl_review(&live));
+    assert(!erases && !programs && !write_opens);
+    probe = PROBE;
+    strength = "7\n";
+    assert(!image_nand_check(0) && !image_nand_check(1));
     assert(!memcmp(sha, expected, SHA_LEN));
     sha_text(expected, hex);
     assert(!backup_find(BACKUP_SPL, ".bin", hex, path));

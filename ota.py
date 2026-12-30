@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Resolve one stable DISC release and validate its Recovery and boot inputs."""
+import argparse
 from hashlib import file_digest
 import json
 import os
@@ -12,6 +13,7 @@ import zipfile
 from archive_ota import MAX_FILE_BYTES, decrypt_component, image_manifest
 from check_snowsky_ota import parse_ota_config
 from fiio_extract_rootfs import OTA_KEY, openssl_aes_decrypt, safe_extract_zip
+from kernel_nand import id_list, reviewed_ids
 from spl import factory
 
 REPO = 'linuxct/snowsky-disc-firmware-archive'
@@ -138,7 +140,11 @@ def prepare(release, archive=BUILD / 'ota.zip'):
                 raise ValueError('Encrypted OTA SHA-256 mismatch')
             download.replace(archive)
         stock, info = extract(archive, work, tag)
-        info.update(tag=tag, url=url, ota_sha=sha)
+        # Derive capabilities independently for each kernel, never from the
+        # OTA version, the installed OS or the available SPL payload.
+        info.update(tag=tag, url=url, ota_sha=sha,
+                    recovery_nand=reviewed_ids((work / STOCK_KERNEL.name).read_bytes()),
+                    main_nand=reviewed_ids((work / MAIN_KERNEL.name).read_bytes()))
         inputs = [(stock, STOCK, info['stock_sha']), (work / STOCK_KERNEL.name, STOCK_KERNEL, info['kernel_sha']),
                   (work / MAIN_KERNEL.name, MAIN_KERNEL, info['main_kernel_sha']),
                   (work / MAIN_ROOT.name, MAIN_ROOT, info['main_root_sha'])]
@@ -156,6 +162,16 @@ def prepare(release, archive=BUILD / 'ota.zip'):
 
 
 if __name__ == '__main__':
-    # CI resolves this in a separate step so the build never needs a token.
-    metadata = os.environ.get('OTA_RELEASE_JSON')
-    prepare(json.loads(Path(metadata).read_bytes() if metadata else subprocess.check_output([*CURL, LATEST])))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--header', type=Path, help='emit identities for an already verified OTA')
+    stock = parser.parse_args().header
+    if stock:
+        info = verified_inputs(stock)
+        print(f'#define RECOVERY_STOCK_SHA "{info["stock_sha"]}"')
+        print(f'#define RECOVERY_STOCK_BYTES {stock.stat().st_size}u')
+        for component in ('main', 'recovery'):
+            print(f'#define {component.upper()}_NAND_IDS "{id_list(info[component + "_nand"])}"')
+    else:
+        # CI resolves this separately so the build never needs a token.
+        metadata = os.environ.get('OTA_RELEASE_JSON')
+        prepare(json.loads(Path(metadata).read_bytes() if metadata else subprocess.check_output([*CURL, LATEST])))

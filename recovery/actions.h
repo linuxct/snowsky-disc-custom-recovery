@@ -6,6 +6,7 @@
 /* Caller holds device_lock(1), serializes calls and provides a freshly mounted
  * CARD during file operations. NULL means success. No function reboots. */
 const char *archive_backup(enum backup_target target, unsigned char sha[SHA_LEN]);
+const char *image_nand_check(int recovery);
 const char *os_backup(unsigned char sha[SHA_LEN]);
 const char *os_review(const char *relative, int restore, unsigned char sha[SHA_LEN]);
 const char *os_apply(const char *relative, int restore, const unsigned char approved[SHA_LEN]);

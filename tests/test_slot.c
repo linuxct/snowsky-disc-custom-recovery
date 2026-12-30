@@ -4,6 +4,11 @@
 #undef main
 
 static int boot_ok;
+static int unsupported;
+const char *image_nand_check(int recovery_slot) {
+    assert(recovery_slot);
+    return unsupported ? "Unsupported NAND" : NULL;
+}
 static const char *probe_recovery(const struct image *file, int is_recovery) {
     assert(is_recovery && file->size == IMAGE_BYTES);
     return boot_ok ? NULL : "Invalid recovery boot files";
@@ -31,6 +36,9 @@ int main(void) {
     assert(offline_recovery(INSTALL, package));
     boot_ok = 1;
     assert(!offline_recovery(CHECK, package));
+    unsupported = 1;
+    assert(offline_recovery(INSTALL_AND_BOOT, package) && !root.erases[0] && !ota.erases[0]);
+    unsupported = 0;
     assert(offline_recovery(INSTALL, "wrong hash"));
     cmdline = "root=/dev/mtdblock_bbt_ro4";
     assert(offline_recovery(INSTALL, package));

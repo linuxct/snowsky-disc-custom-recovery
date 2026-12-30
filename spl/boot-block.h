@@ -69,7 +69,7 @@ static int install_custom_spl(const struct chip *chip, u32 protection) {
     int july = same(APPROVED_STOCK, jul_stock_block, 32);
     if (!july && !same(APPROVED_STOCK, dec_stock_block, 32)) return BOOT_CHANGED;
     if (!block_matches(BOOT_DATA, july ? jul_stock_block : dec_stock_block)) return BOOT_CHANGED;
-    if (!july && chip->id == DISC_JULY_ONLY_ID) return CHIP;
+    if (!(chip->spl_mask & (july ? DISC_JUL : DISC_DEC))) return CHIP;
     for (u32 i = BLOCK / 4; i < BOOT_BLOCKS * BLOCK / 4; ++i)
         if (BOOT_DATA[i] != 0xffffffffu) return BOOT_CHANGED;
 

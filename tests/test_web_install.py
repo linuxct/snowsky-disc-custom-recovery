@@ -47,6 +47,8 @@ class Release(unittest.TestCase):
         (self.dest / 'data').mkdir(parents=True)
         self.publish = Mock(side_effect=[sentinel.root, sentinel.kernel])
         self.enterContext(patch.object(web, 'download', self.download))
+        # Synthetic uImages in this release-format fixture contain no MIPS driver.
+        self.enterContext(patch.object(web, 'reviewed_ids', return_value=[0xc892]))
         self.selector = b'X' * (factory.END - factory.START)
         self.enterContext(patch.object(factory, 'SELECTOR', work / web.PATCH))
         factory.SELECTOR.write_bytes(self.selector)
@@ -73,6 +75,7 @@ class Release(unittest.TestCase):
                          RECOVERY_KERNEL_SHA256=digest(self.files[web.STOCK_KERNEL]),
                          SDCR_KERNEL_SHA256=digest(self.files[web.KERNEL]),
                          NAND_PROFILES_SHA256=digest(web.PROFILES.read_bytes()),
+                         RECOVERY_NAND_IDS='c892',
                          STOCK_SPL_SHA256=july.stock, CUSTOM_SPL_SHA256=july.custom,
                          SELECTOR_SHA256=digest(self.selector), SELECTOR_OFFSET=hex(factory.START),
                          SELECTOR_SIZE=str(len(self.selector)), **factory.patch_metadata())
@@ -120,7 +123,8 @@ class Release(unittest.TestCase):
         stock = {'recovery': dict(size=len(self.original), sha256=digest(self.original)),
                  'recoveryKernel': dict(size=len(self.files[web.STOCK_KERNEL]),
                                         sha256=digest(self.files[web.STOCK_KERNEL]))}
-        self.assertEqual(profile, dict(images, stock=stock, selector=b64encode(self.selector).decode()))
+        self.assertEqual(profile, dict(images, stock=stock, selector=b64encode(self.selector).decode(),
+                                       nandIds={'recovery': [0xc892]}))
         self.assertEqual(self.publish.call_args_list, [call(self.files[name], self.dest / 'data')
                                                        for name in (web.ROOTFS, web.KERNEL)])
         self.assertEqual(list(self.dest.rglob('*')), [self.dest / 'data'])
@@ -154,6 +158,7 @@ class Release(unittest.TestCase):
         self.reject(self.release(extra='SOURCE_COMMIT=' + REVISION + '\n'))
         self.reject(self.release(FIRMWARE_TAG='2.74'))
         self.reject(self.release(RECOVERY_VERSION='19'))
+        self.reject(self.release(RECOVERY_NAND_IDS='c892,e5b2'))
         for key in ('STOCK_RECOVERY_SHA256', 'RECOVERY_KERNEL_SHA256', 'SDCR_KERNEL_SHA256',
                     'NAND_PROFILES_SHA256', 'STOCK_SPL_SHA256', 'CUSTOM_SPL_SHA256', 'SELECTOR_SHA256',
                     'SELECTOR_OFFSET', 'SELECTOR_SIZE', 'STOCK_RECOVERY_SIZE', 'OTA_SHA256',

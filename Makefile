@@ -45,7 +45,7 @@ $(SPL_DIR)/boot-auto.bin: SPL_VARIANT := -DBOOT_AUTO
 $(SPL_DIR)/boot-auto.bin: $(SPL_HASH)
 $(SPL_DIR)/boot-auto.bin $(SPL_DIR)/boot-recovery.bin: spl/panel.h spl/kernels.h
 CUSTOM_SPL_IMAGES := $(SPL_DIR)/check-spl.bin $(SPL_DIR)/install-custom-spl.bin
-$(SPL_DIR)/boot-identities.h: spl/identities.py spl/interrupted.py spl/factory.py
+$(SPL_DIR)/boot-identities.h: spl/identities.py spl/interrupted.py spl/factory.py spl/boot-matrix.h
 	mkdir -p $(@D)
 	python3 $< > $@.tmp && mv $@.tmp $@
 
@@ -78,15 +78,15 @@ $(SPL_DIR)/rescue-read.bin: INLINE_SFC := $(SPL_DIR)/disc-sfc.c
 $(SPL_DIR)/rescue-read.bin: $(SPL_DIR)/disc-power.h
 $(SPL_DIR)/rescue-write.bin: SPL_VARIANT := -DWRITE_RESCUE
 $(SPL_DIR)/rescue-main.bin: SPL_VARIANT := -DWRITE_RESCUE -DRESCUE_MAINOS
-$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_DIR)/boot-identities.h $(SPL_HASH)
+$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_DIR)/boot-identities.h $(SPL_DIR)/boot-layout.h $(SPL_HASH)
 rescue-probes: $(RESCUE_USB)
 rescue-test: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
 	$(SPL_PYTHON) tests/test_rescue.py
 
 # Build separate installer and stock rescue profiles from the same WebUSB engine.
 # The Pages job supplies web-releases.json, web-sdcr.json and web-sdcr.sha.
-WEB_REV := 7c0c19c106ddbe2f7c60a3d8e5058a58c0000bc9
-WEB_SHA := 57dccf6be652a0b936cd163b0f9eb9e1eb0d33de7f8ffa046da9ec10b8477165
+WEB_REV := c4d1e3338e5e5b3f1dc9e7bf42a67e76a30c5605
+WEB_SHA := 25bb77c35825e48aeffb31c1ead233600429640a7ae4625d75c7795c398babfe
 WEB_TAR := .build/x2000-$(WEB_REV).tar.gz
 $(WEB_TAR):
 	mkdir -p $(@D)
@@ -96,15 +96,15 @@ $(WEB_TAR):
 check-web-engine: $(WEB_TAR)
 	echo '$(WEB_SHA)  $<' | sha256sum -c -
 
-# Use the same reviewed USB handoff and power commands in both readers.
-$(SPL_DIR)/disc-power.h: $(WEB_TAR) check-web-engine
+# Share power commands and preserve-only boot checks with the WebUSB probes.
+$(SPL_DIR)/disc-power.h $(SPL_DIR)/boot-layout.h: $(WEB_TAR) check-web-engine
 	mkdir -p $(@D)
-	tar -xOzf $< ingenic-x2000-web-flasher-$(WEB_REV)/device/disc-power.h > $@
+	tar -xOzf $< ingenic-x2000-web-flasher-$(WEB_REV)/device/$(@F) > $@
 
 rescue-web: rescue-probes $(SPL_DIR)/custom-spl-patch.bin check-web-engine
 	$(OTA_PYTHON) web_rescue.py "$(SPL_REV)" .build/web-releases.json "$(WEB_REV)"
 
-$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
+$(SPL_IMAGES) $(CUSTOM_SPL_IMAGES) $(RECOVERY_USB) $(RESCUE_USB) $(UI_PROBES): spl/start.S spl/probe.c spl/ram.ld spl/nand_profiles.h spl/boot-matrix.h Makefile $(SPL_DIR)/nand.h $(SPL_DIR)/disc-sfc.c
 	$(CC) $(SPL_FLAGS) -Tspl/ram.ld $(SPL_VARIANT) $(filter-out $(INLINE_SFC),$(filter %.S %.c,$^)) -o $(@:.bin=.elf)
 	$(CROSS)nm $(@:.bin=.elf) > $(@:.bin=.symbols)
 	if [[ ! '$(@F)' =~ ^(set-recovery|install-custom-spl|write-recovery|rescue-write|rescue-main)\.bin$$ ]]; then ! grep -E ' (nand_erase|nand_program|nand_set_feature)$$' $(@:.bin=.symbols); fi

@@ -27,6 +27,15 @@ git -C .build/installer-source archive "$engine" -- LICENSE session.{c,h} nand.{
 # The standalone installer supplies its own per-build stock identity.
 sed -i 's/Not stock recovery 18/Stock Recovery mismatch/;s/stock_v18=/stock_match=/' .build/engine/session.c
 
+# Both Linux environments use the same physical SPL reader and SFC profile
+# checks. Don't pull in the applet's UI or change the transaction engine.
+readers=e4993b37ad9590e6b08427256486b825f25cc1b5
+if ! git -C .build/installer-source cat-file -e "$readers^{commit}" 2>/dev/null; then
+    git -C .build/installer-source fetch -q --depth=1 origin "$readers"
+fi
+git -C .build/installer-source archive "$readers" -- src/{spl-read,nand-profile}.h |
+    tar xf - --strip-components=1 -C .build/engine
+
 fonts=ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9
 mkdir -p .build/recovery/nunito
 cd .build/recovery/nunito

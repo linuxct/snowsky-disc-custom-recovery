@@ -64,6 +64,7 @@ static int rescue_read(const struct chip *chip, u32 request) {
 }
 #else
 #define RESCUE_CMD 0x52534357u
+#include "boot-layout.h"
 static int erased(const u32 *data, u32 words) {
     while (words--) if (*data++ != 0xffffffffu) return 0;
     return 1;
@@ -73,6 +74,49 @@ static int interrupted_boot(const u8 *digest) {
     for (unsigned i = 0; i < sizeof interrupted / sizeof *interrupted; ++i)
         if (same(digest, interrupted[i], 32)) return 1;
     return 0;
+}
+
+/* Bind every erase, including a bounded retry, to physical block zero.
+ * The only repair for a known incompatible source is a supported July
+ * stock image. An unknown code variant may only be preserved in place. */
+static int rescue_boot(const struct chip *chip, u32 block, int boot) {
+    const u8 *digest = APPROVAL->boot;
+    u32 family = same(digest, jul_stock_block, 32) || same(digest, jul_custom_block, 32) ? DISC_JUL :
+                 same(digest, dec_stock_block, 32) || same(digest, dec_custom_block, 32) ? DISC_DEC : 0;
+    int torn = !family && interrupted_boot(digest);
+    if ((boot || torn) && !(chip->spl_mask & DISC_JUL)) return RESCUE_BOOT;
+    if (!boot && family && !(chip->spl_mask & family)) return RESCUE_BOOT;
+    int full = boot || (!family && !torn);
+    int err = read_boot(chip, BOOT_DATA, full ? BOOT_BLOCKS : 1);
+    if (err) return err;
+    if (!matches(BOOT_DATA, digest)) return RESCUE_BOOT;
+    if (full && !erased(BOOT_DATA + BLOCK / 4, (BOOT_BLOCKS - 1) * (BLOCK / 4)))
+        return RESCUE_BOOT;
+    if (family) return OK;
+    if (!torn) return !boot && compatible_layout(chip, BOOT_DATA) ? OK : RESCUE_BOOT;
+
+    /* The host verifies a complete known kernel for interrupted programs.
+     * Recheck its immutable first block before lifting protection. */
+    if (!erased(BOOT_DATA + 0x5800 / 4, (BLOCK - 0x5800) / 4)) return LAYOUT;
+    u32 slot = APPROVAL->identity_slot;
+    if (slot != MAIN && slot != RECOVERY) return RESCUE_MAIN;
+    u32 anchor = slot == MAIN ? MAIN_START : KERNEL_START;
+    u32 end = anchor + (ROOT_START - KERNEL_START);
+    while (anchor < end) {
+        err = rescue_bad(chip, anchor);
+        if (!err) break;
+        if (err != BAD_BLOCK) return err;
+        ++anchor;
+    }
+    if (anchor == end || (!boot && block == anchor)) return RESCUE_MAIN;
+    for (unsigned sample = 0; sample < 2; ++sample) {
+        err = read_blocks(chip, anchor, 1, SNAPSHOT);
+        if (err) return err;
+        if (SNAPSHOT[0] != 0x56190527u || !matches(SNAPSHOT, APPROVAL->kernel_prefix))
+            return RESCUE_MAIN;
+        if (!M->pb) break;
+    }
+    return OK;
 }
 
 static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
@@ -88,41 +132,10 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
     if (same(APPROVAL->before, APPROVAL->after, 32) || !matches(INCOMING, APPROVAL->after))
         return RECOVERY_DATA;
     int boot = index == BOOT_INDEX;
-    /* Only July stock supports every probe ID, including E5B2. */
     if (boot && (!same(APPROVAL->after, jul_stock_block, 32) ||
                  !same(APPROVAL->before, APPROVAL->boot, 32))) return RESCUE_BOOT;
-
-    /* Bind every erase to the preflighted physical block zero. For an
-     * interrupted program the host verifies a complete known kernel.
-     * Recheck its immutable first block before lifting protection. */
-    int err = read_boot(chip, BOOT_DATA, boot ? BOOT_BLOCKS : 1);
+    int err = rescue_boot(chip, block, boot);
     if (err) return err;
-    if (!matches(BOOT_DATA, APPROVAL->boot)) return RESCUE_BOOT;
-    if (boot && !erased(BOOT_DATA + BLOCK / 4, (BOOT_BLOCKS - 1) * (BLOCK / 4)))
-        return RESCUE_BOOT;
-    if (!same(APPROVAL->boot, jul_stock_block, 32) && !same(APPROVAL->boot, jul_custom_block, 32) &&
-        !same(APPROVAL->boot, dec_stock_block, 32) && !same(APPROVAL->boot, dec_custom_block, 32)) {
-        if (!interrupted_boot(APPROVAL->boot)) return RESCUE_BOOT;
-        if (!erased(BOOT_DATA + 0x5800 / 4, (BLOCK - 0x5800) / 4)) return LAYOUT;
-        u32 slot = APPROVAL->identity_slot;
-        if (slot != MAIN && slot != RECOVERY) return RESCUE_MAIN;
-        u32 anchor = slot == MAIN ? MAIN_START : KERNEL_START;
-        u32 end = anchor + (ROOT_START - KERNEL_START);
-        while (anchor < end) {
-            err = rescue_bad(chip, anchor);
-            if (!err) break;
-            if (err != BAD_BLOCK) return err;
-            ++anchor;
-        }
-        if (anchor == end || (!boot && block == anchor)) return RESCUE_MAIN;
-        for (unsigned sample = 0; sample < 2; ++sample) {
-            err = read_blocks(chip, anchor, 1, SNAPSHOT);
-            if (err) return err;
-            if (SNAPSHOT[0] != 0x56190527u || !matches(SNAPSHOT, APPROVAL->kernel_prefix))
-                return RESCUE_MAIN;
-            if (!M->pb) break;
-        }
-    }
     if (boot) return write_verified(chip, 0, protection);
     err = read_blocks(chip, block, 1, READBACK);
     if (err) return err;
@@ -141,6 +154,8 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
         if (!err) err = rescue_marker(chip, block * PAGES + 1, status);
         if (err) return err;
         if (!matches(INCOMING, APPROVAL->after)) return RECOVERY_DATA;
+        err = rescue_boot(chip, block, 0);
+        if (err) return err;
         M->bouncing = keys;
     }
 }

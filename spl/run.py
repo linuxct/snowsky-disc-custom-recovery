@@ -26,9 +26,9 @@ DDR_SHA = '907f4c924d5d5a733e532cd07efec58f24baa566f104ab058f59686808579fb9'
 BASE, ENTRY, SNAPSHOT = 0xb2401000, 0xb2401800, 0xa0a00000
 BLOCK = stock.BLOCK
 # Use the same ID allowlist as the probes, including in the extracted rescue kit.
-CHIPS = frozenset(int(chip, 16) for chip in re.findall(
-    r'^NAND\((0x[0-9a-f]{4}),', Path(__file__).with_name('nand_profiles.h').read_text(encoding='utf-8'), re.M))
-if len(CHIPS) != 21 or 0 in CHIPS or 0xffff in CHIPS:
+_ids = re.findall(r'^NAND\((0x[0-9a-f]{4}),', Path(__file__).with_name('nand_profiles.h').read_text('ascii'), re.M)
+CHIPS = frozenset(int(chip, 16) for chip in _ids)
+if len(CHIPS) != len(_ids) or CHIPS != factory.COVERAGE.keys() or 0 in CHIPS or 0xffff in CHIPS:
     raise ValueError('Invalid DISC NAND profile table')
 BOOT_DATA = 0xa0400000
 READ_BOOT, WRITE_CUSTOM_SPL = 0x3044544d, 0x59414c50
@@ -332,7 +332,7 @@ def set_recovery(rom, before, backup):
     print(f'Verified mtd5: ota:kernel2 (erase_attempted={result.erased}). Next boot: recovery.')
 
 
-def read_mtd0(rom, chip=0):
+def read_mtd0(rom, chip=0, *, preserve=False):
     rom.install_probe('check-spl')
     result = rom.step(READ_BOOT, chip=chip)
     data = b''.join(rom.read(BOOT_DATA + start, BLOCK)
@@ -343,7 +343,12 @@ def read_mtd0(rom, chip=0):
     try:
         version = factory.profile(digest)
     except ValueError as exc:
-        raise RuntimeError('Unknown mtd0 image; no automatic write or recovery') from exc
+        # Only the rootfs-only developer installer may retain a derivative.
+        if (not preserve or len(data) != factory.MTD0_SIZE or data.count(b'\xff', BLOCK) != len(data) - BLOCK
+                or not factory.derivative(memoryview(data)[:BLOCK], result.chip)):
+            raise RuntimeError('Unknown mtd0 image; no automatic write or recovery') from exc
+        print('Modified factory SPL; preserving all boot blocks.', flush=True)
+        return result, data, digest
     factory.check_crcs(data)
     require_boot_support(data, result.chip)
     print(f'FiiO SPL build: {version.date}', flush=True)
@@ -351,9 +356,9 @@ def read_mtd0(rom, chip=0):
 
 
 def require_boot_support(image, chip):
-    # December's NAND table is narrower than July's and Linux's.
-    # A probe being able to program a chip doesn't mean the SPL can boot it.
-    if chip not in CHIPS or chip not in factory.boot_chips(image):
+    # Being able to program a chip doesn't mean this SPL can boot it.
+    rev = factory.profile(hashlib.sha256(image).hexdigest())
+    if chip not in CHIPS or not factory.supports(rev, chip) or chip not in factory.boot_chips(image):
         raise RuntimeError(f'DISC factory SPL has no NAND entry for {chip:04x}')
 
 
