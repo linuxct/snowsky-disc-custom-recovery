@@ -48,6 +48,17 @@
         {{ end }}
       </label>
     </fieldset>
+    <details class="help" hidden>
+      <summary id="after-flash-label">After flashing (optional)</summary>
+      <div class="version">
+        <select id="after-flash" aria-labelledby="after-flash-label" aria-describedby="after-flash-help" autocomplete="off" disabled>
+          <option value="reboot">Reboot normally (default)</option>
+          <option value="poweroff">Power off</option>
+          <option value="maskrom">Restart in Mask ROM</option>
+        </select>
+      </div>
+      <p id="after-flash-help">A normal reboot starts MainOS unless a pending boot flag selects Recovery. Choose Mask ROM for a fresh USB session.</p>
+    </details>
     <div class="download">Download size <output id="rescue-size" for="firmware recovery {{ if $install }}spl{{ else }}mainos{{ end }}">—</output></div>
     <button id="rescue-action" type="button" aria-describedby="rescue-status" disabled>{{ if $install }}Install{{ else }}Restore{{ end }} via USB</button>
     <div class="feedback">

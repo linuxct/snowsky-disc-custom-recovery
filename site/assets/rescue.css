@@ -46,6 +46,9 @@ h2 { font-size: 1.28rem; line-height: 1.25; letter-spacing: -.025em; font-weight
 .help a { text-decoration: underline; }
 
 .restore { grid-area: restore; }
+.restore .help { border: 0; margin-top: .5rem; }
+.restore .help .version { margin: 0 0 .5rem; }
+.restore .help:not([hidden]) + .download { margin-top: .5rem; }
 .restore, .restore :is(label, select, button, fieldset, input) { box-sizing: border-box; }
 .restore :is(label, legend), .download { font-weight: 750; color: var(--heading-color); }
 .restore :where(select, button, fieldset label) {
