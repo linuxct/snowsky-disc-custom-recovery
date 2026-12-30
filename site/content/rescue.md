@@ -2,5 +2,5 @@
 title = "Restore your Disc"
 layout = "rescue"
 operation = "rescue"
-description = "Restore the factory SPL, Recovery and optionally MainOS on a Snowsky Disc over USB."
+description = "Restore stock Recovery and optionally MainOS on a Snowsky Disc over USB. Keep your bootloader or restore FiiO’s July 2026 SPL."
 +++

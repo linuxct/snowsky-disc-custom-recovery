@@ -45,11 +45,19 @@ If the Disc won't boot, **[open the USB flasher](rescue/)** in Chrome on a compu
 
 **Prefer offline scripts?** Download the [rescue ZIP](rescue/sdcr-rescue.zip) and [SHA-256](rescue/sdcr-rescue.zip.sha256), then follow the [Windows, macOS or Linux instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#offline-scripts).
 
-Both methods restore FiiO's **July 2026 SPL** and stock Recovery (kernel and filesystem). This upgrades a December 2025 bootloader, even if you choose an older firmware. Only include **MainOS** if you want to replace your installed firmware as well. Keep USB connected until verification finishes. **The Disc then reboots automatically**, even if everything already matched. Rescue leaves userdata and the boot selector alone, so a pending update can still run.
+Choose **Recovery** to keep your installed MainOS or **Recovery and MainOS** to replace it without a backup. Both restore stock Recovery (kernel and filesystem).
+
+By default, rescue also restores FiiO's **July 2026 SPL**. This upgrades a December 2025 bootloader even if you choose older firmware. Select **Keep current SPL** to leave the bootloader untouched with either choice. Use this option for a third-party SPL. If the selected operation isn't supported, rescue stops rather than changing your selection.
+
+Click **Restore via USB** and select the Disc to start. Keep USB connected until verification finishes. By default the Disc reboots automatically, even if everything already matched. Under **After flashing (optional)** you can instead choose to power off or restart in Mask ROM. Rescue leaves userdata and the boot selector alone, so a pending update can still run.
 
 Rescue checks available space, skips marked bad blocks and replaces only differing blocks. It double-checks corrected reads, verifies each write and checks the complete images before rebooting. If flashing or verification fails, the Disc won't reboot automatically. Stop and save the error.
 
-The July SPL supports all 21 [known DISC NAND variants](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility), including `E5B2`.
+The USB flasher, the selected kernels and the bootloader must each [support your NAND chip](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility). Support for one doesn't imply support for the others.
+
+**Third-party SPL?** You can install MainOS or Recovery without writing the SPL if the installed bootloader passes the checks for a compatible December 2025 or July 2026 variant. Choose **SDCR only** in the USB installer or **Keep current SPL** in rescue. SDCR won't patch or replace a third-party SPL.
+
+**Unknown NAND chip?** If FiiO MainOS still boots, use **Backup SPL** in a build of the [Disc CFW Installer applet](https://github.com/linuxct/snowsky-disc-custom-firmware-installer-applet) that includes it. This option isn't in a stable installer release yet. Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the reported chip ID and, if you're comfortable sharing it, the SPL backup and its checksum. Don't upload userdata or a full NAND dump.
 
 **Unknown SPL?** In SDCR v0.2.1 or later, choose **Backup → SPL → Save backup**. If the full bootloader reads cleanly, SDCR saves a copy to the SD card. It won't patch or replace an unknown SPL, or restore an unknown backup.
 
