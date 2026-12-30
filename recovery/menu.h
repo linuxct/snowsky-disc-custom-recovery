@@ -41,10 +41,13 @@ void view_clock(const int values[6], int field, int automatic);
 int choose(const struct page *page, int focus);
 const char *perform(struct job *job, const char *title);
 const char *restart(const char *title, int recovery);
+enum power_action { ENTER_MASK_ROM, POWER_OFF };
+const char *power_action(enum power_action action);
 void recovery_menu(const char *lock_error);
 int view_init(void);
 void view_show(const struct page *page, int focus);
 void view_busy(const char *title, const char *message);
+void view_power(enum power_action action);
 enum { SWIPE_NEXT = -2, SWIPE_PREV = -3 };
 int view_tapped(void);
 

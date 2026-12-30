@@ -50,6 +50,7 @@ Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for shari
 - **Backup / Restore** uses `backup/MainOS/`, `backup/Recovery/`, `backup/SPL/` and `backup/userdata/`. Keep each file with its `.sha256.txt` companion. Userdata is **not encrypted**. Only recognized SPL images are accepted.
 - **Recovery** in this menu means the filesystem. To restore both the original kernel and filesystem, use **Restore stock** in the installer applet. It looks for the original kernel in `backup/RecoveryKernel/`.
 - **Advanced → Set device RTC** sets the clock used for backup names. If the year is before 2025, setup opens automatically. Enter the date and time in **UTC**. **VOL+ / VOL−** change a value, **PLAY** advances or saves, and a short **POWER** press goes back.
+- **Reboot** lets you start MainOS or Recovery, enter **Mask ROM (USB)** or **Power off**. For Mask ROM, connect the USB data cable first. You don’t need to hold VOL−. If the flasher reports that NAND protection is off, power down completely and use VOL− instead. Neither Mask ROM nor Power off changes the saved boot target.
 
 ## Emergency rescue
 
@@ -87,6 +88,10 @@ rescue.cmd
 
 Choose **1** to restore SPL and Recovery or **2** to also replace MainOS. The selection starts the restore. To skip the menu, use `--restore` or `--restore --mainos`. `--verify` checks the package offline without accessing USB.
 
-Both methods check available space first, then replace differing blocks as they go. They read back each changed image and write the SPL last, only if needed. **The DISC reboots automatically after verification**, even if everything already matched. If it stays in Mask ROM after verification, power it off and restart it manually. If flashing or verification fails, **stop** and save the error. Don't retry blindly.
+Both methods check available space first, replace only differing blocks, verify each write and check the complete images. The SPL is written last, only if needed.
+
+**After verification**, the DISC restarts normally by default (MainOS unless Recovery is pending). You can choose **Power off** or **Mask ROM** instead, or pass `--after poweroff` or `--after maskrom` to the script. USB can keep the DISC powered after a shutdown request. Unplug it when the flasher says to. If the backlight stays on, hold Power until it turns off.
+
+If the flasher asks for a cold start, power off and use VOL− as described above. If flashing or verification fails, **stop** and save the error. Don't retry blindly.
 
 [AGPL-3.0](LICENSE) · USB rescue uses [discfw](https://github.com/olegantonyan/discfw) and [diskOS](https://github.com/b0hemia/diskos). FiiO firmware is separate from the project license.

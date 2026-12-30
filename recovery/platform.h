@@ -12,6 +12,7 @@ int platform_open_controls(void);
 enum key platform_poll(void);
 void platform_release(void);
 int platform_ready(void);
+const char *platform_mask_rom(void);
 void platform_close(void);
 
 #endif

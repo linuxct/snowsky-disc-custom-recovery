@@ -489,6 +489,17 @@ static void slide(void *obj, int32_t x) {
     lv_obj_set_x(obj, x);
 }
 
+void view_power(enum power_action action) {
+    clear();
+    if (action == POWER_OFF) {
+        label(158, 310, TITLE, GREEN, "Powering off");
+        label(201, 298, BODY, AMBER, "Unplug USB if connected");
+    } else {
+        label(180, 310, TITLE, GREEN, "Entering Mask ROM");
+    }
+    lv_refr_now(NULL);
+}
+
 void view_busy(const char *title, const char *message) {
     clear();
     label(107, 282, TITLE, GREEN, title);

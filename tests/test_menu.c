@@ -6,13 +6,20 @@
 #include "menu.h"
 static enum key scripted_poll(void);
 static void capture_busy(const char *title, const char *message);
+static void capture_power(enum power_action action);
+/* The RAM diagnostic must never touch the actual CPM or reboot the DISC. */
+static volatile uint32_t simulated_slpc;
+#define platform_mask_rom() reboot_to_rom(&simulated_slpc)
 #define view_busy capture_busy
+#define view_power capture_power
 #define platform_poll scripted_poll
 #define main hardware_main
 #include "../recovery/main.c"
 #undef main
 #undef platform_poll
 #undef view_busy
+#undef view_power
+#undef platform_mask_rom
 #include <assert.h>
 #include <setjmp.h>
 #include <string.h>
@@ -22,6 +29,7 @@ static enum install_state state;
 static enum boot_image spl;
 static enum backup_target saved_target;
 static int unsafe, mounted, injected, saved, writes, reviewed, restored, rebooted;
+static int synced, powered_off, boot_selected, fail_reboot;
 static int interrupted_data, interrupted_recovery, missing_folders;
 static const char *sequence, *capture;
 static int collect, missing_backup, no_sd, busy_sd, no_gauge, empty, many;
@@ -71,6 +79,11 @@ static void shot(const char *name) {
 static void capture_busy(const char *title, const char *message) {
     view_busy(title, message);
     if (collect) shot(!strcmp(title, "Rebooting") ? message : title);
+}
+
+static void capture_power(enum power_action action) {
+    view_power(action);
+    if (collect) shot(action == POWER_OFF ? "Powering off" : "Entering Mask ROM");
 }
 
 /* A nonzero centre permits changes only within the scrolling row. */
@@ -157,11 +170,16 @@ static enum key scripted_poll(void) {
 }
 
 int __wrap_system(const char *command) { assert(strstr(command, "cmd_watchdog")); return 0; }
-void __wrap_sync(void) {}
+void __wrap_sync(void) { synced = 1; }
 unsigned __wrap_sleep(unsigned seconds) { (void)seconds; return 0; }
 int __wrap_reboot(int cmd) {
-    assert(cmd == RB_AUTOBOOT && !unsafe && !mounted && state == NO_REQUEST);
-    ++rebooted;
+    assert(synced && !unsafe && !mounted && state == NO_REQUEST);
+    if (cmd == RB_POWER_OFF) ++powered_off;
+    else {
+        assert(cmd == RB_AUTOBOOT);
+        ++rebooted;
+    }
+    if (fail_reboot) return -1;
     longjmp(end, 1);
 }
 
@@ -281,8 +299,11 @@ const char *run_job(struct job *job) {
         if (job->target == BACKUP_USERDATA) interrupted_data = 0;
         if (job->target == BACKUP_RECOVERY) interrupted_recovery = 0;
         break;
-    case BOOT_MAIN: assert(state == CHECKING || state == NO_REQUEST); state = NO_REQUEST; return NULL;
-    case BOOT_RECOVERY: assert(state == NO_REQUEST); return NULL;
+    case BOOT_MAIN: case BOOT_RECOVERY:
+        assert(state == NO_REQUEST || (job->op == BOOT_MAIN && state == CHECKING));
+        state = NO_REQUEST;
+        boot_selected = job->op;
+        return NULL;
     case CHECK_SPL:
         job->installed = spl;
         if (job->restore) {
@@ -306,6 +327,8 @@ static void drive(enum install_state initial, const char *commands) {
     sequence = commands;
     state = initial;
     rebooted = writes = reviewed = restored = saved = 0;
+    synced = powered_off = boot_selected = 0;
+    simulated_slpc = 0;
     if (!setjmp(end)) recovery_menu(NULL);
 }
 
@@ -348,6 +371,12 @@ static void review_menus(void) {
     screen("about", NO_REQUEST, "uupuup");
     screen("reboot", NO_REQUEST, "up");
     screen("reboot-recovery", NO_REQUEST, "upd");
+    screen("reboot-usb", NO_REQUEST, "updd");
+    screen("power-off", NO_REQUEST, "upddd");
+    fail_reboot = 1;
+    screen("usb-failed", NO_REQUEST, "upddp");
+    screen("power-failed", NO_REQUEST, "updddp");
+    fail_reboot = 0;
     screen("images", NO_REQUEST, "p");
     screen("install-action", NO_REQUEST, "ppd");
     screen("backup-targets", NO_REQUEST, "dp");
@@ -585,9 +614,27 @@ int main(int argc, char **argv) {
     drive(RUNNING, "ddpdp");
     assert(writes == 1 && restored && rebooted);
     drive(NO_REQUEST, "upp");
-    assert(!writes && rebooted);
+    assert(!writes && rebooted && boot_selected == BOOT_MAIN && !simulated_slpc);
     drive(NO_REQUEST, "updp");
-    assert(!writes && rebooted);
+    assert(!writes && rebooted && boot_selected == BOOT_RECOVERY && !simulated_slpc);
+    drive(NO_REQUEST, "upup");
+    assert(!writes && !boot_selected && !rebooted && !powered_off && !simulated_slpc);
+    drive(NO_REQUEST, "upddp");
+    assert(!writes && !boot_selected && rebooted && !powered_off && simulated_slpc == 0x42575302);
+    drive(NO_REQUEST, "updddp");
+    assert(!writes && !boot_selected && !rebooted && powered_off && !simulated_slpc);
+    busy_sd = 1;
+    drive(NO_REQUEST, "upddp");
+    assert(mounted && !boot_selected && !rebooted && !powered_off && !simulated_slpc);
+    drive(NO_REQUEST, "updddp");
+    assert(mounted && !boot_selected && !rebooted && !powered_off && !simulated_slpc);
+    busy_sd = 0;
+    fail_reboot = 1;
+    drive(NO_REQUEST, "upddp");
+    assert(rebooted == 1 && !boot_selected && !powered_off && !simulated_slpc);
+    drive(NO_REQUEST, "updddp");
+    assert(powered_off == 1 && !boot_selected && !rebooted && !simulated_slpc);
+    fail_reboot = 0;
     drive(INVALID_REQUEST, "W");
     assert(!writes && !rebooted);
     unsafe = 1;

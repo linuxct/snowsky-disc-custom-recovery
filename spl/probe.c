@@ -50,7 +50,7 @@ enum error { OK, BAD_REQUEST, IO, CHIP, CONFIG, ECC, BAD_BLOCK, LAYOUT,
              MARKER, SPACE, PENDING, NOT_LOADED, KEY_CHANGED, MAIN_HASH, RECOVERY_HASH,
              MAIN_SPACE, BOOT_ECC, UNPROTECTED, BOOT_CHANGED, BOOT_CANDIDATE,
              RECOVERY_ECC, RECOVERY_CHANGED, RECOVERY_DATA, RESCUE_BOOT, RESCUE_MAIN,
-             REBOOT_FAILED };
+             REBOOT_FAILED, MASK_ROM_FAILED, POWER_OFF_FAILED };
 
 struct mailbox {
     u32 magic, nonce, command, expected, expected_id;
@@ -295,10 +295,20 @@ static int inspect(void) {
     if (nand_get_feature(FEAT_CONFIG, &config) || !(config & CFG_ECC_EN) ||
         nand_get_feature(FEAT_PROTECT, &protection)) return CONFIG;
 #ifdef READ_RESCUE
-    if (M->command == RESCUE_SCAN || M->command == RESCUE_REBOOT) return rescue_io(chip, protection);
-#endif
-#ifdef RESCUE
-    if (M->command == RESCUE_CMD) return rescue_io(chip, protection);
+    if (M->command == RESCUE_CMD || M->command == RESCUE_SCAN || M->command == RESCUE_REBOOT ||
+        M->command == MASK_ROM_RESCUE || M->command == POWER_OFF_RESCUE) {
+        if (M->expected_id != chip->id &&
+            (M->expected_id || M->command != RESCUE_CMD || M->expected != BOOT_INDEX))
+            return BAD_REQUEST;
+        int guard = usb_protection(chip->id, config, protection);
+        return guard ? guard : rescue_io(chip);
+    }
+#elif defined(WRITE_RESCUE)
+    if (M->command == RESCUE_CMD) {
+        if (M->expected_id != chip->id) return BAD_REQUEST;
+        if (!(protection & A0_PROTECT)) return UNPROTECTED;
+        return rescue_io(chip, protection);
+    }
 #endif
     int err = check_block(chip, 0);
     if (err) return err;
@@ -349,6 +359,9 @@ static int inspect(void) {
 }
 
 void probe(void) {
+#ifdef READ_RESCUE
+    usb_commit_shutdown();
+#endif
     if (M->magic != REQUEST) return;
     M->magic = 0; /* consume before acting; a second START1 is not a request */
     M->flag = UNKNOWN;
@@ -400,6 +413,8 @@ void probe(void) {
 #ifdef READ_RESCUE
     case RESCUE_SCAN:
     case RESCUE_REBOOT:
+    case MASK_ROM_RESCUE:
+    case POWER_OFF_RESCUE:
 #endif
 #ifdef RESCUE
     case RESCUE_CMD:

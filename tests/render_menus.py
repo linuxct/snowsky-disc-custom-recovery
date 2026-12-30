@@ -32,6 +32,7 @@ ROWS = [
     ('SD card and missing files', ['mount', 'mount-error', 'eject', 'busy', 'log-missing', 'log-empty']),
     ('Recovery log', ['log', 'log-entry', 'log-last', 'log-middle', 'log-first', 'log-back']),
     ('Reboot', ['reboot', 'reboot-recovery', 'Boot target', 'Booting MainOS', 'Booting Recovery', 'reboot-failed']),
+    ('USB and power', ['reboot-usb', 'Entering Mask ROM', 'usb-failed', 'power-off', 'Powering off', 'power-failed']),
     ('Safety checks', ['startup', 'buttons', 'locked', 'unknown-spl', 'spl-check', 'unsafe']),
 ]
 

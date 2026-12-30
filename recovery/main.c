@@ -182,6 +182,20 @@ const char *restart(const char *title, int recovery) {
     return "System reboot failed";
 }
 
+/* Neither operation selects a slot. Only the idle menu can request one. */
+const char *power_action(enum power_action action) {
+    if (spl_unsafe() || userdata_interrupted() || recovery_incomplete() ||
+        install_state() != NO_REQUEST) return "Recovery is not idle";
+    const char *err = eject_card();
+    if (err) return err;
+    view_power(action);
+    sync();
+    sleep(1);
+    if (action == ENTER_MASK_ROM) return platform_mask_rom();
+    reboot(RB_POWER_OFF);
+    return "System did not power off";
+}
+
 int main(void) {
     const char *err = recovery_lock();
     if (platform_open() || view_init()) {

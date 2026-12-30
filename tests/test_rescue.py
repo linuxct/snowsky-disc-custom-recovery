@@ -2,6 +2,7 @@
 """Exercise the linked rescue probes via ROM mailbox, MIPS CPU and physical SFC commands."""
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+import errno
 from hashlib import sha256
 import io
 import itertools
@@ -11,7 +12,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from test_spl import Board, ECC, ERASED, MTD1, MTD3, OTA, raw_step, run
 
@@ -61,6 +62,13 @@ class RescueBoard(Board):
             regs = self.regs
             cmd = regs[0x804 + (regs[0x7c] & 63) * 16] & 255
             page = regs[0x84]
+            if cmd in (0x66, 0x99):
+                assert self.id == 0xc892 and self.features == {0xa0: 0, 0xb0: 0x19, 0xc0: 0}
+                if cmd == 0x99:
+                    assert self.commands[-1] == 0x66
+                    self.features.update({0xa0: 0x38, 0xb0: 0x10})
+                self.commands.append(cmd)
+                return
             if cmd == 0x13:
                 assert 0 <= page < OTA + 64
                 self.page = page
@@ -429,17 +437,56 @@ class RescueTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'already used'):
             self.session.restore()
 
-    def test_reboot_rejects_wrong_selector_chip_or_writer(self):
+    def test_finish_rejects_wrong_selector_chip_or_writer(self):
         for probe, flag, chip in [(self.kit.reader, run.BACKUP, self.b.id),
                                   (self.kit.reader, run.MAIN, 0),
                                   (self.kit.reader, run.MAIN, 0xc222),
                                   (self.kit.writer, run.MAIN, self.b.id),
                                   (self.kit.main_writer, run.MAIN, self.b.id)]:
             self.rom.load(run.ENTRY, probe)
-            result = raw_step(self.rom, run.REBOOT_RESCUE, flag, chip)
-            self.assertNotEqual(result.error, 0)
+            for command in run.FINISH_RESCUE:
+                with self.subTest(command=hex(command), flag=flag, chip=chip):
+                    result = raw_step(self.rom, command, flag, chip)
+                    self.assertNotEqual(result.error, 0)
         self.assertFalse(self.b.watchdog)
         self.assertNotIn(0x1f, self.b.commands)
+
+    def test_warm_usb_handoff_protects_before_read_and_cannot_repeat(self):
+        self.rom.install_probe('rescue-read')
+        self.b.features[0xa0] = 0
+        self.b.uc.mem_write(0x10000034, struct.pack('<I', 0x3535))
+        self.b.uc.mem_write(0x100000cc, struct.pack('<I', 0x42575300))
+        self.rom.step(run.READ_RESCUE, run.RESCUE_BOOT)
+        self.assertEqual(self.b.features[0xa0], 0x38)
+        self.assertEqual(self.b.commands.count(0x1f), 1)
+        self.assertNotIn(6, self.b.commands)
+        self.assertFalse(self.b.changes)
+        self.b.features[0xa0] = 0
+        with self.assertRaisesRegex(RuntimeError, 'protection already off'):
+            self.rom.step(run.READ_RESCUE, run.RESCUE_BOOT)
+        self.assertEqual(self.b.commands.count(0x1f), 1)
+
+    def test_m7_power_lock_after_linux(self):
+        self.rom.install_probe('rescue-read')
+        self.b.features.update({0xa0: 0, 0xb0: 0x19})
+        self.b.uc.mem_write(0x10000034, struct.pack('<I', 0x3535))
+        self.b.uc.mem_write(0x100000cc, struct.pack('<I', 0x42575300))
+        self.rom.step(run.READ_RESCUE, run.RESCUE_BOOT)
+        self.assertEqual(self.b.features[0xa0], 0x38)
+        self.assertEqual(self.b.features[0xb0], 0x10)
+        self.assertEqual(self.b.commands.count(0x99), 1)
+        self.assertNotIn(0x1f, self.b.commands)
+        self.assertNotIn(6, self.b.commands)
+        self.assertFalse(self.b.changes)
+
+    def test_mask_rom_after_noop_keeps_selector(self):
+        self.b.set_boot(self.stock)
+        self.b.pages[MTD3], self.b.pages[ROOT] = KERNEL, ROOTFS
+        self.session.restore(after='maskrom')
+        self.assertFalse(self.b.changes)
+        self.assertEqual(self.b.block, run.record(run.MAIN))
+        self.assertEqual(self.b.uc.mem_read(0x100000cc, 4), struct.pack('<I', 0x42575302))
+        self.assertEqual(self.b.watchdog[-1], (4, 1))
 
     def test_stock_noop_arms_watchdog_only_after_verification(self):
         self.b.set_boot(self.stock)
@@ -459,8 +506,10 @@ class RescueTests(unittest.TestCase):
     def test_independent_pair_failure_stops_before_boot(self):
         self.session.kit = replace(self.kit, rootfs=ROOTFS.ljust(r.BLOCK, b'\xff') + PAGE)
         self.b.failure = 'final-drift'
-        with self.assertRaisesRegex(RuntimeError, 'Independent full Recovery'):
-            self.session.restore()
+        with patch.object(self.rom, 'step', wraps=self.rom.step) as step:
+            with self.assertRaisesRegex(RuntimeError, 'Independent full Recovery'):
+                self.session.restore(after='poweroff')
+            self.assertFalse(any(c.args[0] in run.FINISH_RESCUE for c in step.call_args_list))
         self.assertEqual(self.b.changes, [(0xd8, ROOT), (0x10, ROOT), (0xd8, MTD3), (0x10, MTD3)])
         self.assertIn('do not retry', self.errors.getvalue().lower())
         self.assertFalse(self.b.watchdog)
@@ -589,7 +638,120 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(INTERRUPTED, expected)
 
 
+class FinishTests(unittest.TestCase):
+    def setUp(self):
+        self.rom = run.Rom(None)
+        self.chip = 0xc892
+        self.enterContext(patch.object(run.secrets, 'randbits', return_value=123))
+        self.sleep = self.enterContext(patch.object(run.time, 'sleep'))
+        self.load = self.enterContext(patch.object(self.rom, 'load'))
+        self.control = self.enterContext(patch.object(self.rom, 'control'))
+        self.read = self.enterContext(patch.object(self.rom, 'read'))
+
+    def reply(self, command, **changes):
+        fields = dict(done=run.DONE, nonce=123, command_id=command, expected=run.BACKUP, chip=self.chip,
+                      pb=0, pe=0, held=0, bouncing=0, actual_chip=self.chip, flag=run.BACKUP,
+                      erased=0, error=0, selected=b'ota:backup')
+        fields.update(changes)
+        return run.MESSAGE.pack(*fields.values())
+
+    def test_finish_requires_known_selector_and_chip_before_start(self):
+        for command in run.FINISH_RESCUE:
+            for flag, chip in [(0, self.chip), (run.MAIN, 0), (run.MAIN, 0xffff)]:
+                with self.assertRaises(RuntimeError):
+                    self.rom.step(command, flag, chip)
+        self.load.assert_not_called()
+        self.control.assert_not_called()
+
+    def test_invalid_prepare_never_commits(self):
+        for changes in (dict(done=run.REQUEST), dict(nonce=124), dict(command_id=run.REBOOT_RESCUE),
+                        dict(expected=run.MAIN), dict(chip=0xc222), dict(actual_chip=0xc222),
+                        dict(flag=run.MAIN, selected=b'ota:kernel'), dict(selected=b'ota:kernel'),
+                        dict(held=run.PLAY), dict(held=run.DOWN, bouncing=run.DOWN),
+                        dict(pb=1), dict(pe=1), dict(erased=1), dict(error=1)):
+            with self.subTest(changes=changes):
+                self.control.reset_mock()
+                self.read.return_value = self.reply(run.POWER_OFF_RESCUE, **changes)
+                with self.assertRaises(RuntimeError):
+                    self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+                self.control.assert_called_once_with(4, run.ENTRY)
+        self.control.reset_mock()
+        self.read.side_effect = run.usb.core.USBError('lost ACK', errno=errno.ENODEV)
+        with self.assertRaises(run.usb.core.USBError):
+            self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+        self.control.assert_called_once_with(4, run.ENTRY)
+
+    def test_poweroff_commits_without_upload_and_checks_for_live_rom(self):
+        ack = self.reply(0x52534350)
+        self.read.side_effect = [ack, run.usb.core.USBError('gone', errno=errno.ENODEV)]
+        self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+        self.load.assert_called_once()
+        self.assertEqual(self.control.call_args_list, [call(4, run.ENTRY)] * 2)
+        self.sleep.assert_called_with(0.5)
+        self.assertEqual(self.read.call_args_list, [call(run.BASE, run.MESSAGE.size)] * 2)
+
+    def test_usb_power_requires_exact_latched_shutdown_reply(self):
+        cmd = run.POWER_OFF_RESCUE
+        ack = self.reply(cmd)
+        self.read.side_effect = [ack, self.reply(cmd, done=0x31525750)]
+        self.assertEqual(self.rom.step(cmd, run.BACKUP, self.chip).flag, run.BACKUP)
+        for changes in (dict(nonce=124), dict(actual_chip=0xe5b2), dict(erased=1), dict(error=35)):
+            self.read.side_effect = [ack, self.reply(cmd, done=0x31525750, **changes)]
+            with self.assertRaisesRegex(RuntimeError, 'still responds'):
+                self.rom.step(cmd, run.BACKUP, self.chip)
+
+    def test_still_responsive_or_unexpected_usb_error_is_not_shutdown(self):
+        ack = self.reply(run.POWER_OFF_RESCUE)
+        self.read.return_value = ack
+        self.control.side_effect = [None, run.usb.core.USBError('timeout', errno=errno.ETIMEDOUT)]
+        with self.assertRaisesRegex(RuntimeError, 'still responds'):
+            self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+        self.control.side_effect = None
+        self.read.side_effect = [ack, run.usb.core.USBError('stall', errno=errno.EPIPE)]
+        with self.assertRaisesRegex(run.usb.core.USBError, 'stall'):
+            self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+
+    def test_finish_failure_reports_device_reason(self):
+        for command, code, reason in [(run.MASK_ROM_RESCUE, 34, 'Mask ROM request failed'),
+                                      (run.POWER_OFF_RESCUE, 35, 'Power off failed')]:
+            self.control.reset_mock()
+            self.read.return_value = self.reply(command, error=code)
+            with self.assertRaisesRegex(RuntimeError, reason):
+                self.rom.step(command, run.BACKUP, self.chip)
+            self.control.assert_called_once_with(4, run.ENTRY)
+        for code, reason in [(1, 'invalid request'), (35, 'Power off failed')]:
+            self.read.side_effect = [self.reply(run.POWER_OFF_RESCUE), self.reply(run.POWER_OFF_RESCUE, error=code)]
+            with self.assertRaisesRegex(RuntimeError, reason + '.*still responds'):
+                self.rom.step(run.POWER_OFF_RESCUE, run.BACKUP, self.chip)
+
+    def test_watchdog_commands_do_not_repeat_start(self):
+        for command in (0x52534342, 0x52534355):
+            self.control.reset_mock()
+            self.read.return_value = self.reply(command)
+            self.rom.step(command, run.BACKUP, self.chip)
+            self.control.assert_called_once_with(4, run.ENTRY)
+
+
 class PackageTests(unittest.TestCase):
+    def test_after_keeps_restore_scope_and_interactive_choice(self):
+        for argv, mainos, action in [(['--restore'], False, 'reboot'),
+                                     (['--restore', '--mainos', '--after', 'poweroff'], True, 'poweroff'),
+                                     (['--after', 'maskrom'], False, 'maskrom')]:
+            with self.subTest(argv=argv), patch.object(sys, 'argv', ['rescue.py', *argv]), \
+                 patch.object(r, 'verify') as verify, patch.object(r, 'connect') as connect, \
+                 patch('builtins.input', return_value='1') as prompt, redirect_stdout(io.StringIO()):
+                r.main()
+                connect.assert_called_once_with(verify.return_value, mainos, action)
+                self.assertEqual(prompt.call_count, int('--restore' not in argv))
+
+    def test_invalid_after_rejected_before_usb(self):
+        for argv in (['--restore', '--after', 'erase'], ['--verify', '--after', 'poweroff']):
+            with patch.object(sys, 'argv', ['rescue.py', *argv]), patch.object(r, 'connect') as connect, \
+                 redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+                r.main()
+            self.assertEqual(stopped.exception.code, 2)
+            connect.assert_not_called()
+
     def test_manifest_validation_before_loading_modules(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

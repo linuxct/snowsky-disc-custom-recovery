@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 BLOCK, PAGE, BATCH = 128 << 10, 2048, 8
 KERNEL_BLOCKS, ROOT_BLOCKS, BOOT_BLOCKS = 64, 200, 16
 BOOT = KERNEL_BLOCKS + ROOT_BLOCKS
+AFTER = {'reboot': 'Reboot', 'poweroff': 'Power off', 'maskrom': 'Restart in Mask ROM'}
 MAIN = BOOT + BOOT_BLOCKS
 MAIN_BLOCKS = KERNEL_BLOCKS + 1024
 READBACK, INCOMING = 0xa0400000, 0xa0600000
@@ -347,7 +348,9 @@ class Rescue:
         if self.rom.read(READBACK, BLOCK) != target:
             raise RuntimeError(f'USB verification failed at rescue index {index}')
 
-    def restore(self, mainos=False):
+    def restore(self, mainos=False, after='reboot'):
+        if after not in AFTER:
+            raise ValueError(f'Invalid action after verification: {after}')
         if self.started:
             raise RuntimeError('Rescue session already used')
         self.started = True
@@ -385,16 +388,21 @@ class Rescue:
             raise
         if not self.may_have_written:
             print('All selected stock images already match. No NAND writes.')
-        print('Verified the factory SPL and all selected images. Requesting reboot.', flush=True)
+        print('Verified the factory SPL and all selected images.', flush=True)
+        command = {'reboot': self.run.REBOOT_RESCUE, 'poweroff': self.run.POWER_OFF_RESCUE,
+                   'maskrom': self.run.MASK_ROM_RESCUE}[after]
         try:
-            self.step(self.run.REBOOT_RESCUE, self.flag)
+            self.use(self.kit.reader)
+            self.step(command, self.flag)
         except (OSError, RuntimeError) as exc:
-            raise RuntimeError(f'Images verified. Reboot not confirmed: {exc}. '
-                               'If the Disc stays in Mask ROM, power it off and restart it manually.') from exc
-        print('Reboot requested.')
+            raise RuntimeError(f'Images verified. {AFTER[after]} not confirmed: {exc}. '
+                               'If the Disc stays in Mask ROM, power it off manually.') from exc
+        print(f'{AFTER[after]} requested.')
+        if after == 'poweroff':
+            print('Unplug USB now. If the Disc stays on, hold Power until the backlight turns off.')
 
 
-def connect(kit, mainos):
+def connect(kit, mainos, after='reboot'):
     import usb.core
     import usb.util
     import run
@@ -417,7 +425,7 @@ def connect(kit, mainos):
         rom.load(run.BASE, kit.ddr)
         rom.control(4, run.ENTRY)
         time.sleep(2)
-        Rescue(rom, kit).restore(mainos)
+        Rescue(rom, kit).restore(mainos, after)
     finally:
         usb.util.dispose_resources(dev)
 
@@ -428,12 +436,16 @@ def main():
     mode.add_argument('--verify', action='store_true', help='verify the extracted kit offline, without USB')
     mode.add_argument('--restore', action='store_true', help='start restoring the factory SPL and Recovery now')
     parser.add_argument('--mainos', action='store_true', help='with --restore, also replace MainOS')
+    parser.add_argument('--after', choices=AFTER, help='action after verified restore (default: reboot)')
     args = parser.parse_args()
+    if args.verify and args.after:
+        parser.error('--after requires a restore, not offline verification.')
+    after = args.after or 'reboot'
     if args.mainos and not args.restore:
         parser.error('Use --restore --mainos to replace MainOS as well.')
     if not args.verify:
         print('Power off. Hold VOL-, connect one Disc by USB, then release VOL-.\n'
-              'Keep USB connected. The Disc will reboot after verification. '
+              f'Keep USB connected. After verification: {AFTER[after]}. '
               'The boot selector and userdata are preserved.')
         if not args.restore:
             print('1  Restore factory SPL and Recovery (keep MainOS)\n'
@@ -448,7 +460,7 @@ def main():
     kit = verify(ROOT)
     print('Verified package checksums and stock inputs.', flush=True)
     if not args.verify:
-        connect(kit, args.mainos)
+        connect(kit, args.mainos, after)
 
 
 if __name__ == '__main__':

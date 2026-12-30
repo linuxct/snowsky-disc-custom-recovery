@@ -173,6 +173,8 @@ jobs:
 
           **Emergency rescue**: Open the [WebUSB flasher](https://linuxct.github.io/snowsky-disc-custom-recovery/rescue/) or verify `sdcr-rescue.zip` against `sdcr-rescue.zip.sha256` and use the [offline instructions](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue). Rescue installs the July 2026 factory SPL and stock Recovery. It upgrades December 2025 bootloaders. Replacing MainOS is optional.
 
+          **Reboot**: Connect a USB data cable and choose **Reboot → Mask ROM (USB)** in SDCR, or choose **Power off** to shut down. The flashers still restart normally after verification unless you choose another action.
+
           **Custom SPL**: Choose **Install Custom SPL** in Recovery. On normal startup, hold PLAY for Recovery or leave it released for MainOS.
 
           `custom-spl-patch.bin` is the same 204-byte patch for both [supported SPL revisions](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility). **Do not flash it directly.** Recovery applies it to the verified original, keeps its revision and checks the resulting image. Only the July SPL supports NAND `E5B2`. Downgrades are blocked.

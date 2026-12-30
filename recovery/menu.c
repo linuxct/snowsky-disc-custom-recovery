@@ -369,10 +369,15 @@ void recovery_menu(const char *lock_error) {
         case 3: bootloader(0); break;
         case 4: advanced(); break;
         case 5: {
-            const struct page reboot = {.title = "Reboot", .message = "Select boot target",
-                .row = {"MainOS", "Recovery", "Back"}, .icon = {[2] = BACK_ICON}, .count = 3};
-            int target = choose(&reboot, 0);
-            if (target != 2) change_boot(target);
+            const struct page reboot = {.title = "Reboot", .count = 5,
+                .row = {"MainOS", "Recovery", "Mask ROM (USB)", "Power off", "Back"},
+                .icon = {[4] = BACK_ICON}};
+            switch (choose(&reboot, 0)) {
+            case 0: change_boot(0); break;
+            case 1: change_boot(1); break;
+            case 2: notice("Mask ROM failed", power_action(ENTER_MASK_ROM), NULL, 1); break;
+            case 3: notice("Power off failed", power_action(POWER_OFF), NULL, 1); break;
+            }
             break;
         }
         }

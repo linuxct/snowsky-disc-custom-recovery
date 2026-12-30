@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/reboot.h>
 #include <unistd.h>
 #include "lvgl/lvgl.h"
 #include "evdev.h"
@@ -336,6 +337,30 @@ enum key platform_poll(void) {
 }
 
 int platform_ready(void) { return ready; }
+
+/* Ingenic XBurst2 enter_usb_boot_mode(): the ROM consumes the low byte
+ * of CPM_SLPC on watchdog reset. This is not a persistent OTA flag. */
+static const char *reboot_to_rom(volatile uint32_t *slpc) {
+    const uint32_t usb_boot = 0x42575302;
+    uint32_t saved = *slpc;
+    *slpc = usb_boot;
+    __sync_synchronize();
+    if (*slpc == usb_boot) reboot(RB_AUTOBOOT);
+    *slpc = saved;
+    __sync_synchronize();
+    return *slpc == saved ? "USB restart failed" : "Power off before retrying";
+}
+
+const char *platform_mask_rom(void) {
+    int fd = open("/dev/mem", O_RDWR | O_SYNC | O_CLOEXEC);
+    if (fd < 0) return "USB boot unavailable";
+    uint32_t *cpm = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0x10000000);
+    close(fd);
+    if (cpm == MAP_FAILED) return "USB boot unavailable";
+    const char *err = reboot_to_rom(&cpm[0xcc / 4]);
+    munmap(cpm, 4096);
+    return err;
+}
 
 void platform_close(void) {
     ready = false;

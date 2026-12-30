@@ -8,6 +8,8 @@ const operation = panel.dataset.operation;
 const install = operation === 'install';
 const firmware = field('firmware'), scope = field('scope'), extra = field(install ? 'spl' : 'mainos');
 const action = field('rescue-action'), size = field('rescue-size');
+const afterFlash = field('after-flash');
+const requests = {reboot: 'Reboot', poweroff: 'Power off', maskrom: 'Mask ROM restart'};
 const status = field('rescue-status'), meter = field('rescue-progress'), report = field('rescue-report');
 const supported = isSupported() && navigator.userAgentData?.brands?.some(({brand}) => brand === 'Google Chrome');
 let versions, backup;
@@ -23,34 +25,33 @@ function progress({message, current, total}) {
 }
 
 function plans({tag, recovery, firmware, images}) {
-    if (install) return {
-        tag, label: `${tag} · Based on FiiO ${firmware}`,
-        standard: createRecoveryInstall({images, includeSPL: false}),
-        extended: createRecoveryInstall({images, includeSPL: true}),
-    };
+    const create = (extended, finish = 'reboot') => install ?
+        createRecoveryInstall({images, includeSPL: extended, afterFlash: finish}) :
+        createStockRescue({images, includeMainOS: extended, afterFlash: finish});
     return {
-        tag, label: `FiiO ${tag} · Recovery v${recovery}`,
-        standard: createStockRescue({images, includeMainOS: false}),
-        extended: createStockRescue({images, includeMainOS: true}),
+        tag, label: install ? `${tag} · Based on FiiO ${firmware}` : `FiiO ${tag} · Recovery v${recovery}`,
+        create, standard: create(false), extended: create(true),
     };
 }
 
-function selected() {
+function selected(finish = 'reboot') {
     const version = versions[firmware.selectedIndex];
+    if (finish !== 'reboot') return version.create(extra.checked, finish);
     return extra.checked ? version.extended : version.standard;
 }
 
 function instruction() {
     if (!supported) return install ? 'Open this page directly in Google Chrome with WebUSB enabled.' :
         'Open this page directly in Chrome with WebUSB, or use the offline rescue kit.';
-    if (!install) return 'Selecting the Disc starts the restore. Keep it connected until it reboots.';
+    if (!install) return 'Selecting the Disc starts the restore. Keep it connected until the restore finishes.';
     return extra.checked ? 'Keep the Disc connected. If the bootloader update is interrupted, the Disc may not boot.' :
-        'This replaces Recovery, not MainOS. Keep the Disc connected until it restarts.';
+        'This replaces Recovery, not MainOS. Keep the Disc connected until installation finishes.';
 }
 
 function select() {
     size.textContent = `${(selected().downloadBytes / 1048576).toFixed(1)} MiB`;
     firmware.disabled = versions.length === 1;
+    if (afterFlash) afterFlash.disabled = false;
     scope.disabled = action.disabled = false;
     progress({message: instruction()});
 }
@@ -72,24 +73,35 @@ async function preserve(parts) {
     }
 }
 
-function success(result, job) {
-    if (!install) return result.writtenBlocks ? 'Restore verified. Reboot requested.' :
-        'Everything already matched. Nothing was written. Reboot requested.';
+function success(result, job, finish) {
+    const verified = install ?
+        (result.writtenBlocks ? 'SDCR installed and verified.' : 'SDCR already matched. Nothing was written.') :
+        (result.writtenBlocks ? 'Restore verified.' : 'Everything already matched. Nothing was written.');
+    const message = `${verified} ${requests[finish]} requested.`;
+    if (finish === 'maskrom') return `${message} Look for the X2000 USB device again.`;
+    if (finish === 'poweroff') return `${message} Unplug USB now. If the Disc stays on, hold Power until the backlight turns off.`;
+    if (!install) return message;
     const next = job.targets.includes('spl') ? 'Hold PLAY when powering on to open SDCR.' :
         'In CFW Installer, choose Reboot to recovery to open SDCR.';
-    return `${result.writtenBlocks ? 'SDCR installed and verified.' : 'SDCR already matched. Nothing was written.'} Reboot requested. ${next}`;
+    return `${message} ${next}`;
 }
 
 async function run() {
     if (action.disabled) return;
-    const job = selected();
+    const finish = afterFlash?.value ?? 'reboot';
+    const request = requests[finish];
     firmware.disabled = scope.disabled = action.disabled = true;
+    if (afterFlash) afterFlash.disabled = true;
     progress({message: install ? 'Choose the X2000 USB device to start installation.' : 'Select the X2000 USB device.'});
     try {
-        const callbacks = {onProgress: progress, onReport: text => { report.textContent = text; }};
+        const job = selected(finish);
+        const callbacks = {
+            onProgress: progress,
+            onReport(text) { report.textContent = `${text}\nAfter verification: ${request}.`; },
+        };
         if (install) callbacks.onBackup = preserve;
         const result = await job.flash(callbacks);
-        progress({message: success(result, job)});
+        progress({message: success(result, job, finish)});
     } catch (error) {
         if (error.cancelled) {
             select();
@@ -98,9 +110,14 @@ async function run() {
         }
         status.classList.add('danger');
         const task = install ? 'Installation' : 'Restore';
-        progress({message: error.verified ?
-            `${task} verified. Reboot not confirmed: ${error.message} If the Disc stays in Mask ROM, restart it manually.` :
-            `${task} stopped. ${error.message} ${error.mayHaveWritten ? 'The write may be incomplete. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`});
+        if (error.verified) {
+            const advice = finish === 'maskrom' ? 'If the X2000 device does not reappear, enter Mask ROM manually.' :
+                finish === 'poweroff' ? 'Check the Disc and power it off manually if needed.' :
+                'If the Disc stays in Mask ROM, restart it manually.';
+            progress({message: `${task} verified. ${request} not confirmed: ${error.message} ${advice}`});
+        } else {
+            progress({message: `${task} stopped. ${error.message} ${error.mayHaveWritten ? 'The write may be incomplete. Keep USB connected. Do not retry blindly.' : 'No NAND writes.'}`});
+        }
     }
 }
 
@@ -122,6 +139,10 @@ try {
     firmware.replaceChildren(...versions.map(v => new Option(v.label, v.tag)));
     firmware.selectedIndex = 0;
     field('recovery').checked = true;
+    if (afterFlash) {
+        afterFlash.value = 'reboot';
+        afterFlash.closest('details').hidden = false;
+    }
     if (supported) action.addEventListener('click', run);
     scope.addEventListener('change', select);
     firmware.addEventListener('change', select);
