@@ -42,12 +42,14 @@ The SPL build is independent of the installed firmware. SDCR checks the **whole 
 
 **Install Custom SPL** and the USB installer apply the same 204-byte patch to either original. They keep its FiiO revision and NAND driver. To remove the shortcut, restore the matching stock backup. You can upgrade December to July, but you can't restore December over July. [Emergency rescue](#emergency-rescue) always restores July stock, even with an older MainOS.
 
-Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for sharing the July SPL in [flasher issue #1](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1). If you get an unknown SPL error, please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the original file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump.
+**Unknown SPL?** In SDCR, choose **Backup → SPL → Save backup**. If all 2 MiB read cleanly, SDCR saves a verified copy to `backup/SPL/` on the SD card. It won’t patch or replace an unknown SPL, or restore an unknown backup.
+
+Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the `.bin` file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump. Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for sharing the July SPL in [flasher issue #1](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1).
 
 ## Firmware and backups
 
 - **Install** selects a trusted MainOS `.squashfs`. If you already chose firmware in the applet, SDCR starts that install automatically. If it stops, choose **Retry**, **Choose image** or **Restore**.
-- **Backup / Restore** uses `backup/MainOS/`, `backup/Recovery/`, `backup/SPL/` and `backup/userdata/`. Keep each file with its `.sha256.txt` companion. Userdata is **not encrypted**. Only recognized SPL images are accepted.
+- **Backup / Restore** uses `backup/MainOS/`, `backup/Recovery/`, `backup/SPL/` and `backup/userdata/`. Keep each file with its `.sha256.txt` companion. Userdata is **not encrypted**.
 - **Recovery** in this menu means the filesystem. To restore both the original kernel and filesystem, use **Restore stock** in the installer applet. It looks for the original kernel in `backup/RecoveryKernel/`.
 - **Advanced → Set device RTC** sets the clock used for backup names. If the year is before 2025, setup opens automatically. Enter the date and time in **UTC**. **VOL+ / VOL−** change a value, **PLAY** advances or saves, and a short **POWER** press goes back.
 - **Reboot** lets you start MainOS or Recovery, enter **Mask ROM (USB)** or **Power off**. For Mask ROM, connect the USB data cable first. You don’t need to hold VOL−. If the flasher reports that NAND protection is off, power down completely and use VOL− instead. Neither Mask ROM nor Power off changes the saved boot target.

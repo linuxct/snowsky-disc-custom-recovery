@@ -458,6 +458,8 @@ static void review_menus(void) {
     error_screen("spl-failed", "uupdddpdp", CHANGE_SPL, "Need stock SPL backup");
     screen("stock-restored", NO_REQUEST, "uupdddpdp");
     spl = BOOT_UNKNOWN;
+    screen("unknown-saved", NO_REQUEST, "dpddpdp");
+    assert(saved == 1 && saved_target == BACKUP_SPL && !writes);
     screen("unknown-spl", NO_REQUEST, "dddp");
     error_screen("spl-check", "dddp", CHECK_SPL, "SPL ECC check failed");
     error_screen("check-failed", "pp", REVIEW, "Selected file changed");

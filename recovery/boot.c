@@ -183,12 +183,16 @@ static enum boot_image pinned(const unsigned char digest[SHA_LEN]) {
     return BOOT_UNKNOWN;
 }
 
-static enum boot_image identity(void) {
-    if (hash_block(boot, sizeof boot, boot_sha)) return BOOT_UNKNOWN;
-    enum boot_image image = pinned(boot_sha);
-    if (!image || boot[9] != crc7(0x800, spl_pins[image].end) ||
-        boot[14] != crc7(0x100, 0x200) || boot[15] != crc7(0, 15)) return BOOT_UNKNOWN;
-    return image;
+/* A clean, hashed snapshot can be exported even without a matching pin.
+ * A failed hash is never a snapshot, even if boot_sha still holds an old one. */
+static const char *identify(enum boot_image *image) {
+    *image = BOOT_UNKNOWN;
+    if (hash_block(boot, sizeof boot, boot_sha)) return "Cannot hash SPL";
+    enum boot_image match = pinned(boot_sha);
+    if (match != BOOT_UNKNOWN && (boot[9] != crc7(0x800, spl_pins[match].end) ||
+        boot[14] != crc7(0x100, 0x200) || boot[15] != crc7(0, 15))) return "Damaged SPL header";
+    *image = match;
+    return NULL;
 }
 
 static const char *read_boot(int fd, enum boot_image *installed) {
@@ -199,8 +203,7 @@ static const char *read_boot(int fd, enum boot_image *installed) {
             return "Cannot read boot partition";
     }
     if (!clean_ecc(fd)) return "SPL ECC check failed";
-    *installed = identity();
-    return *installed == BOOT_UNKNOWN ? "Unknown SPL or damaged boot data" : NULL;
+    return identify(installed);
 }
 
 /* The guard outlives a worker killed during erase, program or verification.
@@ -222,7 +225,7 @@ static const char *open_boot(int *fd, int write_access, enum boot_image *install
     return err ? err : read_boot(*fd, installed);
 }
 
-static const char *review(enum boot_image *installed, enum nand_support *support) {
+static const char *read_installed(enum boot_image *installed, enum nand_support *support) {
     int fd = -1;
     const char *err = open_boot(&fd, 0, installed, support);
     if (fd >= 0) close(fd);
@@ -231,7 +234,9 @@ static const char *review(enum boot_image *installed, enum nand_support *support
 
 const char *spl_review(enum boot_image *installed) {
     enum nand_support support;
-    return review(installed, &support);
+    const char *err = read_installed(installed, &support);
+    if (!err && *installed == BOOT_UNKNOWN) return "Unknown SPL or damaged boot data";
+    return err;
 }
 
 static const char *write_spl(int fd, void *ctx) {
@@ -243,8 +248,9 @@ static const char *save_spl(void) {
 }
 
 const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]) {
+    enum nand_support support;
     const char *err = check_power();
-    if (!err) err = spl_review(installed);
+    if (!err) err = read_installed(installed, &support);
     if (!err) err = save_spl();
     if (!err) memcpy(sha, boot_sha, SHA_LEN);
     return err;
@@ -277,6 +283,7 @@ const char *spl_review_backup(enum boot_image installed, unsigned char sha[SHA_L
 /* Both inputs are independently pinned. E5B2 has no December READID
  * entry: the only repair from that combination is explicit July stock. */
 static const char *transition(enum boot_image live, enum boot_image target, enum nand_support support) {
+    if (live == BOOT_UNKNOWN || target == BOOT_UNKNOWN) return "Unknown SPL or damaged boot data";
     if (live == target)
         return boot_stock(target) ? "Stock SPL already installed" : "Custom SPL already installed";
     int from_dec = live == BOOT_DEC_STOCK || live == BOOT_DEC_CUSTOM;
@@ -292,7 +299,7 @@ const char *spl_check_copy(const struct image *img, enum boot_image *installed, 
     *target = copy_identity(img);
     if (*target == BOOT_UNKNOWN) return "Unrecognized SPL backup";
     enum nand_support support;
-    const char *err = review(installed, &support);
+    const char *err = read_installed(installed, &support);
     return err ? err : transition(*installed, *target, support);
 }
 
@@ -406,7 +413,9 @@ static const char *change_spl(enum boot_image expected, enum boot_image target, 
     if (!err && live != expected) err = "SPL changed since approval";
     if (!err) err = check_power();
     if (!err) err = prepare(fd, live, img);
-    if (!err && identity() != target) err = "Unexpected SPL candidate";
+    enum boot_image candidate;
+    if (!err) err = identify(&candidate);
+    if (!err && candidate != target) err = "Unexpected SPL candidate";
     if (!err && install_state() != NO_REQUEST) err = "OS installation pending";
     if (!err) err = check_power();
     if (!err && (!good_block(fd, 0) || !clean_ecc(fd))) err = "Cannot confirm clean SPL block";

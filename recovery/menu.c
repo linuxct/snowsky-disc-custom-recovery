@@ -71,7 +71,11 @@ static void backup(void) {
     sha_text(job.sha, digest);
     char location[48];
     snprintf(location, sizeof location, "SD/%s", backup_folder[target]);
-    notice("Backup verified", location, digest, 0);
+    int unknown = target == BACKUP_SPL && job.installed == BOOT_UNKNOWN;
+    const struct page done = {.title = unknown ? "Backup saved" : "Backup verified",
+        .message = location, .warning = unknown ? "Unknown SPL: can't restore" : NULL,
+        .digest = digest, .row = {"Back"}, .icon = {BACK_ICON}, .count = 1};
+    choose(&done, 0);
 }
 
 static const char *flash(struct job *job) {

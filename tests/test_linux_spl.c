@@ -41,10 +41,10 @@ static enum boot_image fixture_stock = BOOT_DEC_STOCK, fixture_custom = BOOT_DEC
 static enum install_state request;
 static enum fault {
     NONE, MOVED, WRONG_NODE, WRONG_PAGE, BAD_MAP, MARKER, SHORT_READ, CORRECTED, FAILED,
-    SYNC, LOW_POWER, PENDING, SOURCE_CHANGED, ERASE, SHORT_PROGRAM, OUTSIDE,
+    HASH_FAILED, SYNC, LOW_POWER, PENDING, SOURCE_CHANGED, ERASE, SHORT_PROGRAM, OUTSIDE,
     CORRUPT_TABLE, LATE_BAD, VERIFY_ECC
 } fault;
-static unsigned erases, programs, reads, power_checks, state_checks;
+static unsigned erases, programs, reads, write_opens, power_checks, state_checks;
 
 static int test_log(int action, char *out, int size) {
     if (!probe) { errno = EPERM; return -1; }
@@ -71,6 +71,7 @@ static FILE *test_fopen(const char *path, const char *mode) {
 static int test_open(const char *path, int flags, ...) {
     if (!strcmp(path, "/dev/mtd0")) {
         assert(flags & O_NOFOLLOW);
+        if ((flags & O_ACCMODE) != O_RDONLY) ++write_opens;
         return RAW_FD;
     }
     if (!strcmp(path, "/tmp/.disc-spl-unsafe")) path = GUARD;
@@ -160,6 +161,11 @@ const char *check_power(void) {
     return fault == LOW_POWER && power_checks > 1 ? "Low power" : NULL;
 }
 
+static int test_hash(const void *data, size_t size, unsigned char digest[SHA_LEN]) {
+    return fault == HASH_FAILED ? -1 : hash_block(data, size, digest);
+}
+
+#define hash_block test_hash
 #define klogctl test_log
 #define fopen test_fopen
 #define open test_open
@@ -171,6 +177,7 @@ const char *check_power(void) {
 #define lstat(path, st) lstat(GUARD, st)
 #define unlink(path) unlink(GUARD)
 #include "../recovery/boot.c"
+#undef hash_block
 #undef klogctl
 #undef fopen
 #undef open
@@ -185,7 +192,7 @@ const char *check_power(void) {
 static void reset(enum fault which) {
     memcpy(chip, original, sizeof chip);
     fault = which;
-    erases = programs = reads = power_checks = state_checks = 0;
+    erases = programs = reads = write_opens = power_checks = state_checks = 0;
     request = NO_REQUEST;
 }
 
@@ -238,9 +245,11 @@ static void gates(void) {
     for (request = READY; request <= CHECKING; ++request) {
         assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
     }
-    for (enum fault f = MOVED; f <= FAILED; ++f) {
+    for (enum fault f = MOVED; f <= HASH_FAILED; ++f) {
         reset(f);
         enum boot_image live = fixture_custom;
+        unsigned char sha[SHA_LEN];
+        assert(spl_backup(&live, sha) && !write_opens && !erases && !programs);
         assert(spl_review(&live) && live == BOOT_UNKNOWN);
         assert(spl_apply(fixture_stock) && !erases && !spl_unsafe());
     }
@@ -278,6 +287,42 @@ static void remove_companion(const char *path) {
     assert(!strncmp(path, "backup/SPL/", strlen("backup/SPL/")));
     snprintf(side, sizeof side, "%s.sha256.txt", path);
     assert(!unlink(side));
+}
+
+static void unknown_backup(int have_stock) {
+    enum boot_image live = fixture_stock, target;
+    unsigned char sha[SHA_LEN], expected[SHA_LEN];
+    char path[BACKUP_PATH], stock[BACKUP_PATH], hex[65];
+    struct image img;
+    reset(NONE);
+    /* Leave the header, selector and entire physical tail intact. */
+    chip[BLOCK_SIZE_BYTES - 1] ^= 1;
+    assert(!hash_block(chip, sizeof chip, expected) && pinned(expected) == BOOT_UNKNOWN);
+    assert(!spl_backup(&live, sha) && live == BOOT_UNKNOWN && !write_opens);
+    assert(!memcmp(sha, expected, SHA_LEN));
+    sha_text(expected, hex);
+    assert(!backup_find(BACKUP_SPL, ".bin", hex, path));
+    assert(!backup_open(&img, BACKUP_SPL, path) && img.file_size == sizeof chip);
+    assert(!memcmp(img.sha, expected, SHA_LEN));
+    assert(spl_review_backup(fixture_custom, sha, stock));
+    assert(spl_review(&live) && live == BOOT_UNKNOWN && !write_opens);
+    assert(spl_apply(BOOT_UNKNOWN) && spl_apply(fixture_stock) && spl_apply(fixture_custom));
+    if (have_stock) {
+        struct image known;
+        create(LEGACY_STOCK, original, sizeof original);
+        assert(!backup_open(&known, BACKUP_SPL, LEGACY_STOCK));
+        assert(spl_check_copy(&known, &live, &target) && target == fixture_stock && live == BOOT_UNKNOWN);
+        assert(spl_restore(&known, live) && spl_restore(&known, fixture_custom));
+        assert(!close(known.fd) && !unlink(LEGACY_STOCK));
+    }
+    assert(!erases && !programs && !spl_unsafe());
+    /* A valid sidecar proves the SD copy, not permission to flash it. */
+    reset(NONE);
+    assert(spl_check_copy(&img, &live, &target) && target == BOOT_UNKNOWN);
+    assert(spl_restore(&img, fixture_stock) && !write_opens && !erases && !programs && !spl_unsafe());
+    assert(!close(img.fd));
+    remove_companion(path);
+    assert(!unlink(path) && !rmdir("backup/SPL") && !rmdir("backup"));
 }
 
 static void remove_stock(void) {
@@ -536,6 +581,7 @@ int main(int argc, char **argv) {
     char dir[] = "/tmp/disc-spl.XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
     gates();
+    unknown_backup(argc >= 2);
     invalid_copies();
     if (argc >= 2) {
         variants();

@@ -21,7 +21,7 @@ ROWS = [
     ('Restore Recovery', ['recovery-picker', 'recovery-action', 'recovery-done', 'recovery-retry']),
     ('Restore userdata', ['userdata-picker', 'userdata-action', 'userdata-retry', 'backup-parent']),
     ('Restore custom SPL', ['spl-picker', 'custom-action']),
-    ('SPL backup', ['backup-spl', 'stock-saved', 'custom-saved']),
+    ('SPL backup', ['backup-spl', 'stock-saved', 'custom-saved', 'unknown-saved']),
     ('Restore MainOS', ['backups', 'backups-next', 'restore', 'restore-action', 'Restoring', 'Restored']),
     ('Custom SPL', ['Checking SPL', 'spl-info', 'spl-continue', 'custom-present']),
     ('Install Custom SPL', ['spl', 'spl-action', 'Writing SPL', 'spl-installed']),
