@@ -33,7 +33,7 @@ Additionally, in an idyllic world where CFW developers get on this same boat and
 * **Restore**: Restore previously created backups, including your user data. Additional restrictions apply to bootloader images to prevent flashing arbitrary SPLs.
 * **Install Custom SPL**: Install the optional bootloader patch that allows you to enter recovery by holding Play/Pause during startup.
 * **Advanced**: View recovery logs, mount and safely-eject the SD card, adjust the device's real-time clock and restore the original SPL.
-* **Reboot**: Reboot back into MainOS or back into recovery.
+* **Reboot**: Start MainOS or Recovery, enter Mask ROM over USB, or power off.
 
 All backups are stored under the `backup/` directory on your SD card, organized by partition and timestamp, alongside their respective SHA-256 checksums.
 
@@ -49,7 +49,11 @@ Both methods restore FiiO's **July 2026 SPL** and stock Recovery (kernel and fil
 
 Rescue checks available space, skips marked bad blocks and replaces only differing blocks. It double-checks corrected reads, verifies each write and checks the complete images before rebooting. If flashing or verification fails, the Disc won't reboot automatically. Stop and save the error.
 
-The July SPL supports all 21 [known DISC NAND variants](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility), including `E5B2`. If the flasher doesn't recognize your SPL, please attach only the original file from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Please don't upload userdata or a full NAND dump.
+The July SPL supports all 21 [known DISC NAND variants](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility), including `E5B2`.
+
+**Unknown SPL?** In SDCR v0.2.1 or later, choose **Backup → SPL → Save backup**. If the full bootloader reads cleanly, SDCR saves a copy to the SD card. It won't patch or replace an unknown SPL, or restore an unknown backup.
+
+If you're comfortable sharing it, please attach only the `.bin` file from `backup/SPL/` and its `.sha256.txt` to a [GitHub issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new). Please don't upload userdata or a full NAND dump.
 
 ## How to install it {#install}
 
@@ -57,7 +61,7 @@ You can [install SDCR over USB](install/) from Chrome, even if your firmware doe
 
 > **SDCR is still in testing.** I vibecoded this project, and it can write to some rather sensitive parts of your Disc, including Recovery and the bootloader. Installing the recovery itself should be safe, but a wrong modification to the SPL can render your device unbootable (normally, only if something goes wrong). If you wish to install the custom SPL, please have the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) downloaded, verified and extracted on a computer nearby.
 
-This is the first public release. I've tested it extensively on my own Disc, but I haven't been able to test every NAND variant. If you're up for trying it, I'd really appreciate it if you could [report any issues on GitHub](https://github.com/linuxct/snowsky-disc-custom-recovery/issues). If SDCR refuses an operation on your hardware, please let me know rather than trying to bypass the check.
+I've tested SDCR extensively on my own Disc, but I haven't been able to test every NAND variant. If you're up for trying it, I'd really appreciate it if you could [report any issues on GitHub](https://github.com/linuxct/snowsky-disc-custom-recovery/issues). If SDCR refuses an operation on your hardware, please let me know rather than trying to bypass the check.
 
 ### Install over USB {#usb-install}
 
@@ -82,9 +86,9 @@ That's it! You now have a custom recovery installed, without having modified Mai
 
 > **Before modifying the SPL**, have a computer nearby with the [emergency rescue package](https://github.com/linuxct/snowsky-disc-custom-recovery#emergency-rescue) already downloaded, verified and extracted, in case you need it.
 
-If you chose **SDCR with custom SPL** in the [USB installer](install/), the patch is already installed. **With SDCR v0.1.0, use USB for the July 2026 SPL.** That release can only patch the December 2025 SPL from the device itself.
+If you chose **SDCR with custom SPL** in the [USB installer](install/), the patch is already installed. Otherwise, SDCR v0.2.0 and later can patch either [supported SPL](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility) directly on your Disc.
 
-To add the shortcut from a compatible version of SDCR:
+To add the shortcut from SDCR:
 
 1. Boot into SDCR.
 2. Select **Install Custom SPL**.
