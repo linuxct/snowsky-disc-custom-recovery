@@ -43,6 +43,7 @@ STEP_DELAY = {SAMPLE: 0.01, READ_BOOT: 1, WRITE_CUSTOM_SPL: 2, READ_ROOT: 0.12, 
 LOAD, BOOT, AUTO = 0x44414f4c, 0x544f4f42, 0x4f545541
 KERNEL, IMAGE_BYTES = 0xa0efffc0, 0x3dd040
 KERNEL_SHA = '9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113'
+SDCR_KERNEL_SHA = '19e861a5c56a85323c6f9f5c9359dca4a918fc103fcd2f9836bd1e193d802da2'
 MESSAGE = struct.Struct('<13I12s')
 FLAGS = ('unknown', 'ota:kernel', 'ota:kernel2', 'ota:backup')
 MAIN, RECOVERY, BACKUP = 1, 2, 3
@@ -371,7 +372,7 @@ def boot_recovery(rom):
     for pos in range(0, IMAGE_BYTES, BLOCK):
         digest.update(rom.read(KERNEL + pos, min(BLOCK, IMAGE_BYTES - pos)))
     print(f'mtd3 in RAM: {IMAGE_BYTES} bytes SHA-256={digest.hexdigest()}')
-    if digest.hexdigest() != KERNEL_SHA:
+    if digest.hexdigest() not in (KERNEL_SHA, SDCR_KERNEL_SHA):
         raise RuntimeError('Not the expected DISC 2.73 recovery kernel. No jump requested.')
     watch(rom, before.flag, 'boot recovery from RAM', before.chip)
     print('Keep PLAY held for one more second. Look for RAM with a changing bar.', flush=True)

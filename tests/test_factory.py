@@ -305,6 +305,14 @@ class Factory(unittest.TestCase):
                 if offset < 64:
                     self.assertEqual(b.uc.mem_read(0xefffc0, 4), bytes(4))
 
+    def test_factory_usb_rejects_damaged_recovery_with_play(self):
+        image = bytearray(self.kernels[REC])
+        image[-1] ^= 1
+        b = FactoryBoard(self.original, {REC: image}, b'ota:kernel',
+                         itertools.repeat(PLAY), usb=self.upload())
+        b.run(0x92403120, 0x92404060)
+        self.assertEqual(b.loads, {0x5800, OTA, REC})
+
     def test_boot_pairs(self):
         for image, key, flag, target in [
             (self.original, PLAY, b'ota:kernel', MAIN),

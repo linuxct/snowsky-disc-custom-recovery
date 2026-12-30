@@ -15,6 +15,21 @@ static const struct kernel recovery = {
     "\x95\x61\xcc\xb7\xad\x1b\xd7\x52\xeb\x42\x15\x09\x84\x77\x60\xa5"
     "\xa8\x8d\x4c\xcb\x49\xc8\xa7\x5e\xb6\x71\x0b\x1e\x9a\xaf\x91\x13"
 };
+#ifdef BOOT_AUTO
+/* RAM diagnostics only. The branded 2.73 uImage differs by the verified
+ * SDCR splash and checksums. Neither Recovery digest is valid for MainOS. */
+static int kernel_matches(const struct kernel *k, const u8 digest[32]) {
+    static const u8 sdcr[32] =
+        "\x19\xe8\x61\xa5\xc5\x6a\x85\x32\x3c\x6f\x9f\x5c\x93\x59\xdc\xa4"
+        "\xa9\x18\xfc\x10\x3f\xcd\x2f\x98\x36\xbd\x1e\x19\x3d\x80\x2d\xa2";
+    u32 stock_diff = 0, sdcr_diff = 0;
+    for (unsigned i = 0; i < sizeof sdcr; ++i) {
+        stock_diff |= digest[i] ^ k->sha256[i];
+        sdcr_diff |= digest[i] ^ sdcr[i];
+    }
+    return !stock_diff || (k == &recovery && !sdcr_diff);
+}
+#endif
 #if defined(BOOT_AUTO) && !defined(TRACE_UI)
 static const struct kernel main_os = {
     1, 0x438040, main_args,

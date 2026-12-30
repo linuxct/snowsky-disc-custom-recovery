@@ -35,7 +35,6 @@ void diagnose(const char *selected) {
     sha256_init(&ctx);
     sha256_update(&ctx, (const void *)(KERNEL_ENTRY - 64), k->bytes);
     sha256_final(&ctx, digest);
-    for (u32 i = 0; i < sizeof digest; ++i)
-        if (digest[i] != k->sha256[i]) stock_halt();
+    if (!kernel_matches(k, digest)) stock_halt();
     stock_linux(k->args);
 }

@@ -5,14 +5,17 @@
 # No SD mount, UBI attach, install requests or simulated device ioctls.
 set -eu
 cd /tmp
-[ -r /proc/mounts ] && ! grep -q ' /usr/data ' /proc/mounts || exit 1
+grep -q ' /tmp tmpfs ' /proc/mounts
+if grep -q ' /usr/data ' /proc/mounts; then exit 1; fi
 (cd /module_driver && sh driver_default_init_script.sh)
-for path in usr/bin/recovery-ui usr/share/disc-recovery etc/init.d/S98FIIO_recovery; do
-    mount -o bind "/tmp/$path" "/$path"
-done
+# Stock SquashFS lacks the individual SDCR mount points. Bind the existing
+# parent directories and keep cmd_fb available for the failure screen.
+mount -o bind /tmp/usr/share /usr/share
 mkdir -p .build/recovery
 ./test_menu
-# The real binary must show Recovery locked / Userdata not mounted. There
-# is no success exit: a return to the diagnostic shell is always a failure.
-/etc/init.d/S98FIIO_recovery start
+cp -p /usr/bin/cmd_fb /tmp/usr/bin/
+mount -o bind /tmp/usr/bin /usr/bin
+# Only run the archived launcher, never the installed FiiO updater.
+# The real binary must show Recovery locked / Userdata not mounted.
+/tmp/etc/init.d/S98FIIO_recovery start
 exit 1

@@ -261,7 +261,7 @@ static int auto_boot(const struct chip *chip) {
     sha256_init(&ctx);
     sha256_update(&ctx, (const u8 *)(KERNEL_ENTRY - 64), target->bytes);
     sha256_final(&ctx, digest);
-    if (!same(digest, target->sha256, sizeof digest)) {
+    if (!kernel_matches(target, digest)) {
 #ifndef TRACE_UI
         if (target == &main_os) return MAIN_HASH;
 #endif

@@ -41,12 +41,24 @@ class UiBoot(unittest.TestCase):
                 run.boot_ui(self.rom, True)
         self.assertFalse(self.board.commands)
 
-    def handoff(self, test):
-        b = self.board
+    def kernel(self):
         source, = Path(os.environ['SPL_CAPTURE']).glob('kernel_recovery_*.bin')
         with source.open('rb') as f:
             image = f.read(run.IMAGE_BYTES)
-        self.assertEqual(hashlib.sha256(image).hexdigest(), run.KERNEL_SHA)
+        self.assertIn(hashlib.sha256(image).hexdigest(), (run.KERNEL_SHA, run.SDCR_KERNEL_SHA))
+        return image
+
+    def test_corrupt_recovery_never_starts_linux(self):
+        image = bytearray(self.kernel())
+        image[-1] ^= 1
+        self.board.set_kernel(image)
+        with self.assertRaisesRegex(RuntimeError, 'recovery kernel SHA-256 mismatch'):
+            run.boot_ui(self.rom, True)
+        self.assertFalse(self.board.jumped or self.board.changes)
+
+    def handoff(self, test):
+        b = self.board
+        image = self.kernel()
         b.set_kernel(image)
         b.block[:] = run.record(run.BACKUP)
         run.boot_ui(self.rom, test)
