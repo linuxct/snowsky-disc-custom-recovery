@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      ENGINE_SHA: 1da266017e9cda8073a0917dfe82d4f7d9e46a2d
+      ENGINE_SHA: 9de05b43fa89e8e555a95b3854b9297419e5055f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,7 +50,7 @@ jobs:
           echo 'c0415a857c6b384820ec61b8a30c89e528585f3ef07d580fc856e80313c9d2e8  mips-gcc720-glibc229.tar.gz' | sha256sum -c -
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
-      - name: Check both factory SPLs and the shared SDCR patch
+      - name: Check all three factory SPLs and the shared SDCR patch
         working-directory: .build/engine
         env:
           CROSS: mips-linux-gnu-
