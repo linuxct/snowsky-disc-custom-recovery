@@ -7,7 +7,7 @@ if len(selector) != factory.END - factory.START:
     raise SystemExit('Wrong selector size')
 print('static const struct { const char *sha; unsigned end, revision; enum boot_image partner; } spl_pins[] = {')
 for profile in factory.PROFILES:
-    name = {factory.DEC.date: 'DEC', factory.JUL.date: 'JUL'}[profile.date]
+    name = {factory.DEC.date: 'DEC', factory.MAR.date: 'MAR', factory.JUL.date: 'JUL'}[profile.date]
     stock, custom = f'BOOT_{name}_STOCK', f'BOOT_{name}_CUSTOM'
     print(f'    [{stock}] = {{"{profile.stock}", {profile.end:#x}, DISC_{name}, {custom}}},')
     print(f'    [{custom}] = {{"{profile.custom}", {profile.end:#x}, DISC_{name}, {stock}}},')

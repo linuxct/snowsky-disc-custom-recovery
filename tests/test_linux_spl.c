@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
-/* No device access. Pass either factory mtd0 dump for transactions,
- * or July then December to exercise upgrades and downgrade refusals. */
+/* No device access. Supply any subset of the factory mtd0 dumps in
+ * July, December, March order to exercise all available transitions. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
@@ -36,7 +36,14 @@ static char partitions[] =
     "mtd5: 00100000 00020000 \"ota\"\n"
     "mtd6: 00100000 00020000 \"mac\"\n"
     "mtd7: 05300000 00020000 \"userdata\"\n";
-static unsigned char chip[2 << 20], original[sizeof chip];
+static unsigned char chip[2 << 20];
+static const unsigned char *original;
+enum { DECEMBER, MARCH, JULY, REVISIONS };
+static const enum boot_image revisions[REVISIONS][2] = {
+    [DECEMBER] = {BOOT_DEC_STOCK, BOOT_DEC_CUSTOM},
+    [MARCH] = {BOOT_MAR_STOCK, BOOT_MAR_CUSTOM},
+    [JULY] = {BOOT_JUL_STOCK, BOOT_JUL_CUSTOM}
+};
 static enum boot_image fixture_stock = BOOT_DEC_STOCK, fixture_custom = BOOT_DEC_CUSTOM;
 static enum install_state request;
 static enum fault {
@@ -196,13 +203,29 @@ static void reset(enum fault which) {
     request = NO_REQUEST;
 }
 
+/* Chronological order and chip coverage independent of the generated pins.
+ * An incompatible December source can only be repaired with supported stock. */
+static void transitions(unsigned support, int december_supported) {
+    for (unsigned from = 0; from < REVISIONS; ++from)
+        for (unsigned to = 0; to < REVISIONS; ++to)
+            for (unsigned src = 0; src < 2; ++src)
+                for (unsigned dst = 0; dst < 2; ++dst) {
+                    int allowed = to > from || (to == from && src != dst);
+                    if (!december_supported && from == DECEMBER && dst) allowed = 0;
+                    if (!december_supported && to == DECEMBER) allowed = 0;
+                    const char *err = transition(revisions[from][src], revisions[to][dst], support);
+                    assert((err == NULL) == allowed);
+                }
+}
+
 static void gates(void) {
     unsigned support;
     memcpy(boot, "123456789", 9);
     assert(crc7(0, 9) == 0x75);
-    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_JUL));
+    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_MAR | DISC_JUL));
+    transitions(support, 1);
     probe = PROBE PROBE;
-    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_JUL));
+    assert(!check_nand_profile(64, &support) && support == (DISC_DEC | DISC_MAR | DISC_JUL));
     assert(check_nand_profile(128, &support));
     strength = "3\n";
     assert(spl_apply(fixture_stock) && !reads && !erases);
@@ -232,7 +255,8 @@ static void gates(void) {
     assert(!check_nand_profile(64, &support) && !check_nand_profile(128, &support));
     strength = "7\n";
     assert(!check_nand_profile(64, &support) && check_nand_profile(32, &support));
-    assert(!check_nand_profile(128, &support) && support == DISC_JUL);
+    assert(!check_nand_profile(128, &support) && support == (DISC_MAR | DISC_JUL));
+    transitions(support, 0);
     assert(transition(BOOT_JUL_STOCK, BOOT_JUL_CUSTOM, 0));
     assert(transition(BOOT_DEC_STOCK, BOOT_JUL_STOCK, DISC_DEC));
     assert(transition(BOOT_DEC_STOCK, BOOT_DEC_CUSTOM, support));
@@ -318,7 +342,7 @@ static void unknown_backup(int have_stock) {
     assert(spl_apply(BOOT_UNKNOWN) && spl_apply(fixture_stock) && spl_apply(fixture_custom));
     if (have_stock) {
         struct image known;
-        create(LEGACY_STOCK, original, sizeof original);
+        create(LEGACY_STOCK, original, sizeof chip);
         assert(!backup_open(&known, BACKUP_SPL, LEGACY_STOCK));
         assert(spl_check_copy(&known, &live, &target) && target == fixture_stock && live == BOOT_UNKNOWN);
         assert(spl_restore(&known, live) && spl_restore(&known, fixture_custom));
@@ -369,6 +393,9 @@ static void variants(void) {
                      "id_manufactory = 0x%02x, id_device = 0x%02x\n", id >> 8, id & 255);
             probe = line;
             reset(NONE);
+            unsigned support;
+            assert(!check_nand_profile(spare_bytes, &support));
+            transitions(support, id != 0xe5b2);
             enum boot_image live;
             assert(!spl_review(&live) && live == fixture_stock);
             if (id == 0xe5b2 && fixture_stock == BOOT_DEC_STOCK) {
@@ -505,42 +532,42 @@ static enum boot_image capture(const char *path, unsigned char *data) {
     return pinned(sha);
 }
 
-static void upgrades(const unsigned char *dec) {
+static void upgrades(const unsigned char *older, const enum boot_image earlier[2]) {
     unsigned char sha[SHA_LEN];
-    char path[BACKUP_PATH], july[BACKUP_PATH], december[BACKUP_PATH];
+    char path[BACKUP_PATH], new_stock[BACKUP_PATH], old_stock[BACKUP_PATH];
     enum boot_image live, target;
-    /* Preserve an older July rescue next to newer December backups. */
+    /* Preserve the newer release's rescue next to later-dated backups. */
     reset(NONE);
-    assert(!spl_apply(BOOT_JUL_STOCK));
-    assert(!spl_review_backup(BOOT_JUL_CUSTOM, sha, july));
+    assert(!spl_apply(fixture_stock));
+    assert(!spl_review_backup(fixture_custom, sha, new_stock));
     create(LEGACY_CUSTOM, chip, sizeof chip);
-    struct image jul[2], old[2];
-    assert(!backup_open(&jul[0], BACKUP_SPL, july));
-    assert(!backup_open(&jul[1], BACKUP_SPL, LEGACY_CUSTOM));
+    struct image next[2], old[2];
+    assert(!backup_open(&next[0], BACKUP_SPL, new_stock));
+    assert(!backup_open(&next[1], BACKUP_SPL, LEGACY_CUSTOM));
     reset(NONE);
-    memcpy(chip, dec, sizeof chip);
-    assert(!spl_apply(BOOT_DEC_STOCK));
-    assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, december));
-    assert(!backup_open(&old[0], BACKUP_SPL, december));
-    assert(!spl_backup(&live, sha) && live == BOOT_DEC_CUSTOM);
+    memcpy(chip, older, sizeof chip);
+    assert(!spl_apply(earlier[0]));
+    assert(!spl_review_backup(earlier[1], sha, old_stock));
+    assert(!backup_open(&old[0], BACKUP_SPL, old_stock));
+    assert(!spl_backup(&live, sha) && live == earlier[1]);
     char custom[BACKUP_PATH];
     assert(!backup_find(BACKUP_SPL, ".bin", spl_pins[live].sha, custom));
     assert(!backup_open(&old[1], BACKUP_SPL, custom));
 
     for (unsigned source = 0; source < 2; ++source) {
-        enum boot_image from = source ? BOOT_DEC_CUSTOM : BOOT_DEC_STOCK;
+        enum boot_image from = earlier[source];
         for (unsigned dest = 0; dest < 2; ++dest) {
-            enum boot_image to = dest ? BOOT_JUL_CUSTOM : BOOT_JUL_STOCK;
+            enum boot_image to = dest ? fixture_custom : fixture_stock;
             reset(NONE);
             assert(pread(old[source].fd, chip, sizeof chip, 0) == sizeof chip);
-            assert(!spl_check_copy(&jul[dest], &live, &target) && live == from && target == to);
-            assert(!spl_restore(&jul[dest], live) && erases == 1 && !spl_unsafe());
+            assert(!spl_check_copy(&next[dest], &live, &target) && live == from && target == to);
+            assert(!spl_restore(&next[dest], live) && erases == 1 && !spl_unsafe());
             assert(!spl_review(&live) && live == to);
             assert(spl_check_copy(&old[source], &live, &target) && live == to && target == from);
             assert(spl_restore(&old[source], live) && erases == 1 && !spl_unsafe());
-            assert(!spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && !strcmp(path, july));
+            assert(!spl_review_backup(fixture_custom, sha, path) && !strcmp(path, new_stock));
             if (!source) {
-                assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, path) && strcmp(path, december));
+                assert(!spl_review_backup(earlier[1], sha, path) && strcmp(path, old_stock));
                 remove_companion(path);
                 assert(!unlink(path));
             }
@@ -549,54 +576,80 @@ static void upgrades(const unsigned char *dec) {
 
     /* No same-kind substitution after approval. */
     reset(NONE);
-    assert(spl_apply(BOOT_DEC_STOCK) && !erases);
-    assert(spl_restore(&jul[1], BOOT_DEC_STOCK) && !erases);
+    assert(spl_apply(earlier[0]) && !erases);
+    assert(spl_restore(&next[1], earlier[0]) && !erases);
     probe = "<6>ingenic-sfc: Found Supported device, id_manufactory = 0xe5, id_device = 0xb2\n";
     spare_bytes = 128;
     assert(pread(old[1].fd, chip, sizeof chip, 0) == sizeof chip);
-    assert(spl_apply(BOOT_DEC_CUSTOM) && !erases);
-    assert(spl_check_copy(&jul[1], &live, &target) && spl_restore(&jul[1], live) && !erases);
-    assert(!spl_check_copy(&jul[0], &live, &target) && !spl_restore(&jul[0], live));
+    if (earlier[0] == BOOT_DEC_STOCK) {
+        assert(spl_apply(earlier[1]) && !erases);
+        assert(spl_check_copy(&next[1], &live, &target) && spl_restore(&next[1], live) && !erases);
+    } else {
+        assert(!spl_check_copy(&next[1], &live, &target) && !spl_restore(&next[1], live));
+        assert(erases == 1 && !spl_review(&live) && live == fixture_custom);
+        erases = 0;
+        assert(pread(old[1].fd, chip, sizeof chip, 0) == sizeof chip);
+    }
+    assert(!spl_check_copy(&next[0], &live, &target) && !spl_restore(&next[0], live));
     assert(erases == 1 && !memcmp(chip, original, sizeof chip));
     probe = PROBE;
     spare_bytes = 64;
 
-    /* With July stock removed, even a genuine December legacy backup
-     * must never be selected for automatic unpatching. */
-    assert(!close(jul[0].fd) && !close(old[0].fd) && !close(old[1].fd));
+    /* Automatic unpatching must never cross releases, even when the
+     * only stock rescue is a genuine upgrade or a legacy downgrade. */
+    assert(!close(next[0].fd) && !close(old[0].fd));
+    reset(NONE);
+    assert(pread(old[1].fd, chip, sizeof chip, 0) == sizeof chip && !close(old[1].fd));
+    assert(!rename(old_stock, "saved"));
+    assert(spl_review_backup(earlier[1], sha, path) && spl_apply(earlier[1]) && !erases);
+    assert(!rename("saved", old_stock));
     remove_stock();
     reset(NONE);
-    assert(pread(jul[1].fd, chip, sizeof chip, 0) == sizeof chip && !close(jul[1].fd));
-    assert(spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && spl_apply(BOOT_JUL_CUSTOM) && !erases);
-    assert(!rename(december, LEGACY_STOCK));
-    assert(spl_review_backup(BOOT_JUL_CUSTOM, sha, path) && spl_apply(BOOT_JUL_CUSTOM) && !erases);
-    assert(!spl_review_backup(BOOT_DEC_CUSTOM, sha, path) && !strcmp(path, LEGACY_STOCK));
-    remove_companion(december);
+    assert(pread(next[1].fd, chip, sizeof chip, 0) == sizeof chip && !close(next[1].fd));
+    assert(spl_review_backup(fixture_custom, sha, path) && spl_apply(fixture_custom) && !erases);
+    assert(!rename(old_stock, LEGACY_STOCK));
+    assert(spl_review_backup(fixture_custom, sha, path) && spl_apply(fixture_custom) && !erases);
+    assert(!spl_review_backup(earlier[1], sha, path) && !strcmp(path, LEGACY_STOCK));
+    remove_companion(old_stock);
     remove_companion(custom);
     assert(!unlink(custom) && !unlink(LEGACY_STOCK) && !unlink(LEGACY_CUSTOM));
     assert(!rmdir("backup/SPL") && !rmdir("backup"));
 }
 
 int main(int argc, char **argv) {
-    assert(argc >= 1 && argc <= 3);
-    static unsigned char december[sizeof chip];
-    if (argc >= 2) {
-        fixture_stock = capture(argv[1], original);
-        assert(boot_stock(fixture_stock));
-        fixture_custom = fixture_stock == BOOT_DEC_STOCK ? BOOT_DEC_CUSTOM : BOOT_JUL_CUSTOM;
+    assert(argc >= 1 && argc <= REVISIONS + 1);
+    static unsigned char data[REVISIONS][sizeof chip];
+    const unsigned char *available[REVISIONS] = {0};
+    static const unsigned order[] = {JULY, DECEMBER, MARCH};
+    unsigned pos = 0;
+    for (int i = 1; i < argc; ++i) {
+        enum boot_image stock = capture(argv[i], data[i - 1]);
+        while (pos < REVISIONS && revisions[order[pos]][0] != stock) ++pos;
+        assert(pos < REVISIONS);
+        available[order[pos++]] = data[i - 1];
     }
-    if (argc == 3)
-        assert(fixture_stock == BOOT_JUL_STOCK && capture(argv[2], december) == BOOT_DEC_STOCK);
     char dir[] = "/tmp/disc-spl.XXXXXX";
     assert(mkdtemp(dir) && !chdir(dir));
-    gates();
-    unknown_backup(argc >= 2);
-    invalid_copies();
-    if (argc >= 2) {
+    if (argc == 1) {
+        original = data[0];
+        gates();
+        unknown_backup(0);
+        invalid_copies();
+    }
+    for (unsigned i = 0; i < REVISIONS; ++i) {
+        if (!available[i]) continue;
+        fixture_stock = revisions[i][0];
+        fixture_custom = revisions[i][1];
+        original = available[i];
+        reset(NONE);
+        gates();
+        unknown_backup(1);
+        invalid_copies();
         variants();
         transactions();
+        for (unsigned j = 0; j < i; ++j)
+            if (available[j]) upgrades(available[j], revisions[j]);
     }
-    if (argc == 3) upgrades(december);
     assert(!chdir("/") && !rmdir(dir));
     puts(argc >= 2 ? "Linux SPL guards and transactions passed" : "Linux SPL guards passed (no capture)");
     return 0;

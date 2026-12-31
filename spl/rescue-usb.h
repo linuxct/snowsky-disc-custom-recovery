@@ -81,18 +81,20 @@ static int interrupted_boot(const u8 *digest) {
  * stock image. An unknown code variant may only be preserved in place. */
 static int rescue_boot(const struct chip *chip, u32 block, int boot) {
     const u8 *digest = APPROVAL->boot;
-    u32 family = same(digest, jul_stock_block, 32) || same(digest, jul_custom_block, 32) ? DISC_JUL :
-                 same(digest, dec_stock_block, 32) || same(digest, dec_custom_block, 32) ? DISC_DEC : 0;
-    int torn = !family && interrupted_boot(digest);
+    const struct boot_pin *pin = boot_identity(digest);
+    int torn = !pin && interrupted_boot(digest);
     if ((boot || torn) && !(chip->spl_mask & DISC_JUL)) return RESCUE_BOOT;
-    if (!boot && family && !(chip->spl_mask & family)) return RESCUE_BOOT;
-    int full = boot || (!family && !torn);
-    int err = read_boot(chip, BOOT_DATA, full ? BOOT_BLOCKS : 1);
-    if (err) return err;
+    if (!boot && pin && !(chip->spl_mask & pin->mask)) return RESCUE_BOOT;
+    int full = boot || (!pin && !torn);
+    /* Use the same physical reader as the pair checks, but accept no
+     * corrections on the boot partition, including either marker load. */
+    int err = read_blocks(chip, 0, full ? BOOT_BLOCKS : 1, BOOT_DATA);
+    if (err) return err == RECOVERY_ECC ? BOOT_ECC : err;
+    if (M->pb) return BOOT_ECC;
     if (!matches(BOOT_DATA, digest)) return RESCUE_BOOT;
     if (full && !erased(BOOT_DATA + BLOCK / 4, (BOOT_BLOCKS - 1) * (BLOCK / 4)))
         return RESCUE_BOOT;
-    if (family) return OK;
+    if (pin) return OK;
     if (!torn) return !boot && compatible_layout(chip, BOOT_DATA) ? OK : RESCUE_BOOT;
 
     /* The host verifies a complete known kernel for interrupted programs.
@@ -132,7 +134,7 @@ static int rescue_write(const struct chip *chip, u32 index, u32 protection) {
     if (same(APPROVAL->before, APPROVAL->after, 32) || !matches(INCOMING, APPROVAL->after))
         return RECOVERY_DATA;
     int boot = index == BOOT_INDEX;
-    if (boot && (!same(APPROVAL->after, jul_stock_block, 32) ||
+    if (boot && (!same(APPROVAL->after, JUL_STOCK_BLOCK, 32) ||
                  !same(APPROVAL->before, APPROVAL->boot, 32))) return RESCUE_BOOT;
     int err = rescue_boot(chip, block, boot);
     if (err) return err;

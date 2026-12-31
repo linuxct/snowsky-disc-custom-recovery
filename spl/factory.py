@@ -33,15 +33,21 @@ DEC = Profile('20251219', 0x40e4,
               'fe425319de192ce1bbefe1065e419ad7fb054343d48e98db7bdfac9d98d93123',
               '932d6712987c736eaf49dec096785cf8bbde138bbf99668cb4ec6aa449d91237',
               0x20, 0x24)
+MAR = Profile('20260327', 0x4114,
+              'a877bdb11f738cbcfca3a1d5721b06713cb9ca44193fbfc78bd5358a2fd10e8c',
+              '589b30c4401b4455844417124e9d3bda195c2798085648edd396dfc7079439e0',
+              '7d1b3acebff8c0f782c21d226a8177bdf25ab448b268ce168bd9d93226d3134b',
+              'f1361790dca9fcb76962981c4a95ffc09f38ab87205a305c6f2e5fb44e2587db',
+              0x44, 0x41)
 JUL = Profile('20260724', 0x4114,
               '3a3c248bacb69556cb8cb38e4a85414e81ef34fc9fdb506d23f3207dcd1719bc',
               'eaff1050385e78cc4f8a99294d0c8507b2def7dc49167d370a3135b095c0875a',
               '4e39b12b5f6162194bf68b3e443ac2e89db527a916d5c1f9667874dc87ff29f2',
               '728832ceaa969d1c2ad1cb3c5cc1e9e3ff1efe08c30d53086483c08e55050a6b',
               0x50, 0x3f)
-PROFILES = DEC, JUL
-# The selector, its callees and its inputs occupy the same addresses in both
-# builds. The extra four NAND descriptors in July change the CRC boundary.
+PROFILES = DEC, MAR, JUL
+# The selector, its callees and its inputs are unchanged. March and July
+# have four extra NAND descriptors and differ only in timestamp and CRCs.
 START, END = 0x2940, 0x2a0c
 # X2000 Programming Manual, table 40-4. The header covers both other CRCs.
 CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
@@ -50,11 +56,15 @@ CODE_CRC, ENV_CRC, HEAD_CRC = 9, 14, 15
 def _read_matrix():
     # The same positive allowlist is compiled into both RAM writers and Linux.
     text = Path(__file__).with_name('boot-matrix.h').read_text('ascii')
-    masks = re.findall(r'^#define DISC_SPL_(0x[0-9a-f]{4}) ([0-3])u$', text, re.M)
+    masks = re.findall(r'^#define DISC_SPL_(0x[0-9a-f]{4}) (\d+)u$', text, re.M)
     coverage = {int(chip, 16): int(mask) for chip, mask in masks}
-    layouts = dict(re.findall(r'^#define DISC_(DEC|JUL)_LAYOUT \{([^}]+)\}$', text, re.M))
-    fingerprints = tuple(bytes(int(b, 16) for b in layouts[name].split(',')) for name in ('DEC', 'JUL'))
-    if (not masks or len(masks) != len(coverage) or len(set(fingerprints)) != len(PROFILES)
+    names = ('DEC', 'MAR', 'JUL')
+    bits = dict(re.findall(r'^#define DISC_([A-Z]+) (\d+)u$', text, re.M))
+    layouts = dict(re.findall(r'^#define DISC_([A-Z]+)_LAYOUT \{([^}]+)\}$', text, re.M))
+    fingerprints = tuple(bytes(int(b, 16) for b in layouts[name].split(',')) for name in names)
+    if (any(int(bits[name]) != 1 << i for i, name in enumerate(names))
+            or any(mask >= 1 << len(PROFILES) for mask in coverage.values())
+            or not masks or len(masks) != len(coverage) or len(set(fingerprints)) != len(PROFILES)
             or any(len(digest) != 32 for digest in fingerprints)):
         raise ValueError('Invalid SPL compatibility matrix')
     return coverage, fingerprints
@@ -97,9 +107,9 @@ def derivative(first, chip):
     return None
 
 
-def patch_metadata():
+def patch_metadata(profiles=None):
     fields = {}
-    for rev in PROFILES:
+    for rev in PROFILES if profiles is None else profiles:
         prefix = f'SPL_{rev.date}_'
         fields[prefix + 'STOCK_SHA256'] = rev.stock
         fields[prefix + 'CUSTOM_SHA256'] = rev.custom

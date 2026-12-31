@@ -62,7 +62,7 @@ class Release(unittest.TestCase):
         candidate[factory.HEAD_CRC] = factory.crc7(candidate[:factory.HEAD_CRC])
         july = factory.JUL._replace(stock=digest(boot), custom=digest(candidate))
         self.enterContext(patch.object(factory, 'JUL', july))
-        self.enterContext(patch.object(factory, 'PROFILES', (factory.DEC, july)))
+        self.enterContext(patch.object(factory, 'PROFILES', (factory.DEC, factory.MAR, july)))
 
         self.files = {web.ROOTFS: squashfs(b'custom'), web.KERNEL: kernel(b'C'),
                       web.STOCK_KERNEL: kernel(b'S'), web.PATCH: self.selector}
@@ -165,6 +165,11 @@ class Release(unittest.TestCase):
                     *factory.patch_metadata()):
             with self.subTest(key=key):
                 self.reject(self.release(**{key: '0' * 64}))
+
+    def test_current_release_cannot_omit_march_or_substitute_the_july_patch(self):
+        del self.info['SPL_20260327_CUSTOM_SHA256']
+        self.reject(self.release())
+        self.reject(self.release(SPL_20260327_CUSTOM_SHA256=self.info['SPL_20260724_CUSTOM_SHA256']))
 
     def test_changed_selector_must_match_local_build_and_patched_identity(self):
         self.files[web.PATCH] = b'Y' * len(self.selector)

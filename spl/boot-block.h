@@ -6,6 +6,7 @@
 #define WORDS_PER_PAGE (NAND_PAGE / 4)
 _Static_assert(BOOT_BLOCKS * BLOCK == 0x200000, "mtd0 extent");
 
+#ifndef WRITE_RESCUE
 /* Require clean pages, not merely correctable ones. Check the first
  * two spare markers in every block, using the same plane as the data. */
 static int read_boot(const struct chip *chip, u32 *dst, u32 blocks) {
@@ -23,9 +24,21 @@ static int read_boot(const struct chip *chip, u32 *dst, u32 blocks) {
     return OK;
 }
 
+#endif
+
 #if defined(INSTALL_CUSTOM_SPL) || defined(WRITE_RESCUE)
 #include "sha256.h"
 #include "boot-identities.h"
+
+static const struct boot_pin *boot_identity(const u8 *digest) {
+    for (unsigned i = 0; i < sizeof pins / sizeof *pins; ++i) {
+        if (same(digest, pins[i].stock, 32)) return &pins[i];
+#ifdef WRITE_RESCUE
+        if (same(digest, pins[i].custom, 32)) return &pins[i];
+#endif
+    }
+    return 0;
+}
 #endif
 
 #ifdef INSTALL_CUSTOM_SPL
@@ -66,19 +79,18 @@ static int install_custom_spl(const struct chip *chip, u32 protection) {
     if (!(protection & A0_PROTECT)) return UNPROTECTED;
     int err = read_boot(chip, BOOT_DATA, BOOT_BLOCKS);
     if (err) return err;
-    int july = same(APPROVED_STOCK, jul_stock_block, 32);
-    if (!july && !same(APPROVED_STOCK, dec_stock_block, 32)) return BOOT_CHANGED;
-    if (!block_matches(BOOT_DATA, july ? jul_stock_block : dec_stock_block)) return BOOT_CHANGED;
-    if (!(chip->spl_mask & (july ? DISC_JUL : DISC_DEC))) return CHIP;
+    const struct boot_pin *pin = boot_identity(APPROVED_STOCK);
+    if (!pin || !block_matches(BOOT_DATA, pin->stock)) return BOOT_CHANGED;
+    if (!(chip->spl_mask & pin->mask)) return CHIP;
     for (u32 i = BLOCK / 4; i < BOOT_BLOCKS * BLOCK / 4; ++i)
         if (BOOT_DATA[i] != 0xffffffffu) return BOOT_CHANGED;
 
     /* The selector is identical; X2000 table 40-4 covers different extents. */
-    const u8 *custom = july ? jul_custom_block : dec_custom_block;
+    const u8 *custom = pin->custom;
     u8 *image = (u8 *)BOOT_DATA;
     for (unsigned i = 0; i < sizeof selector; ++i) image[0x2940 + i] = selector[i];
-    image[9] = july ? JUL_CODE_CRC : DEC_CODE_CRC;
-    image[15] = july ? JUL_HEAD_CRC : DEC_HEAD_CRC;
+    image[9] = pin->code_crc;
+    image[15] = pin->head_crc;
     __asm__ volatile("sync" ::: "memory");
     if (!block_matches(BOOT_DATA, custom)) return BOOT_CANDIDATE;
     sample();

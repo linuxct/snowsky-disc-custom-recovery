@@ -111,6 +111,12 @@ class Components(unittest.TestCase):
         self.assertEqual(info['spl_source'], 'verified-factory-profile')
         self.assertFalse((self.work / OTA_SPL.name).exists())
 
+    @unittest.skipUnless(os.getenv('SPL_STOCK_MAR'), 'No March stock capture')
+    def test_march_ota_cannot_replace_the_july_rescue_payload(self):
+        _, info = self.unpack(extra={'uboot': Path(os.environ['SPL_STOCK_MAR']).read_bytes()})
+        self.assertEqual(info['spl_source'], 'verified-factory-profile')
+        self.assertFalse((self.work / OTA_SPL.name).exists())
+
     @unittest.skipUnless(os.getenv('SPL_STOCK'), 'No July stock capture')
     def test_verified_current_ota_boot_can_become_a_rescue_target(self):
         boot = Path(os.environ['SPL_STOCK']).read_bytes()

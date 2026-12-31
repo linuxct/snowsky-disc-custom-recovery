@@ -111,6 +111,25 @@ class Install(unittest.TestCase):
         self.assertIn('already installed', self.messages.getvalue())
         self.assertFalse(set(b.commands) & {0x1f, 0x06, 0x02, 0xd8, 0x10})
 
+    def test_march_patches_in_place_on_e5b2_but_rejects_july_approval(self):
+        source = source_for(factory.MAR)
+        original = factory.read_stock(source)
+        b = self.board
+        b.boot[:] = original
+        b.id = 0xe5b2
+        self.arm_writer(factory.JUL)
+        with self.assertRaisesRegex(RuntimeError, 'no longer stock.*erase_attempted=0'):
+            self.rom.step(run.WRITE_CUSTOM_SPL, run.MAIN, b.id)
+        self.assertFalse(b.changes)
+        self.assertNotIn(0x1f, b.commands)
+        self.rescue = self.rescue.parent / 'march'
+        stock.prepare(source, self.template, self.rescue)
+        self.request()
+        self.assertEqual(b.boot, factory.patch(original, factory.SELECTOR.read_bytes()))
+        self.assertEqual(b.reads[-1024:], list(range(1024)))
+        self.request()
+        self.assertEqual(b.changes.count((0xd8, 0)), 1)
+
     def test_read_only_probe_rejects_all_flash_commands(self):
         self.board.id = 0xc8b2
         run.install_custom_spl(self.rom, None)

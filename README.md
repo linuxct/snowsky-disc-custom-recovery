@@ -38,22 +38,25 @@ The SPL build is independent of the installed firmware. SDCR checks the **whole 
 | FiiO SPL build | Stock | With SDCR shortcut | Supported DISC NAND |
 | --- | --- | --- | --- |
 | 2025-12-19 | `55653576e5fc` | `89b8c943b1ea` | 20 of 21, excluding `E5B2` |
+| 2026-03-27 | `a877bdb11f73` | `589b30c4401b` | All 21, including `E5B2` |
 | 2026-07-24 | `3a3c248bacb6` | `eaff1050385e` | All 21, including `E5B2` |
 
-**Install Custom SPL** and the USB installer apply the same 204-byte patch to either original. To remove the shortcut, restore the matching stock backup. You can upgrade December to July, but not downgrade.
+**Install Custom SPL** and the USB installer apply the same 204-byte patch without changing your SPL revision. To remove the shortcut, restore the matching stock backup. Upgrades are allowed; downgrades are blocked. Emergency rescue ships only the July 2026 factory SPL.
 
-**Third-party SPL?** Choose **SDCR only** or **Keep current SPL** over USB. Recovery and MainOS can be installed without replacing a modified December or July bootloader. The flasher checks the boot header, checksums, build signature, NAND table, partition layout and erased tail. This doesn't prove that a third-party modification works. It never gives permission to patch or replace it.
+**Third-party SPL?** Choose **SDCR only** or **Keep current SPL** over USB. Recovery and MainOS can be installed without replacing a modified bootloader based on any of the three builds. The flasher checks the boot header, checksums, build signature, NAND table, partition layout and erased tail. This doesn't prove that a third-party modification works. It never gives permission to patch or replace it.
 
 **Unknown SPL or NAND?** In SDCR, choose **Backup → SPL → Save backup**. The installer applet also offers **Backup SPL → Save backup** from stock MainOS, without installing SDCR first. A clean physical read saves a verified 2 MiB copy to `backup/SPL/` on the SD card. Neither a backup nor its checksum authorizes a bootloader write.
 
-Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the `.bin` file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump. Thanks to [@cozycircuit-design](https://github.com/cozycircuit-design) for sharing the July SPL in [flasher issue #1](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1).
+Please [open an issue](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/new) with the error and, if you’re comfortable sharing them, **only the `.bin` file from `backup/SPL/` and its `.sha256.txt`**. Never upload userdata, calibration data or a full NAND dump.
+
+Thanks to [@puckipedia](https://github.com/puckipedia) for the [March SPL](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/9) and [@cozycircuit-design](https://github.com/cozycircuit-design) for the [July SPL](https://github.com/linuxct/ingenic-x2000-web-flasher/issues/1).
 
 <details>
 <summary>Adding support for a new NAND or SPL</summary>
 
 Check both FiiO kernels independently. The build compares their 256 MiB device registrations, geometry and ECC callbacks against the reviewed NAND profiles. A new USB profile also needs verified cache addressing, plane selection and bad-block handling. Kernel support alone never enables a raw USB driver or an SPL write.
 
-Verify a clean stock dump and its ROM checksums, partition layout, READID table, selector entry points and cache widths before adding a revision. Pin both complete images and their first blocks, update the compatibility matrices in both projects, and run `python3 spl/identities.py "$SPL_STOCK_DEC" "$SPL_STOCK"` with the current verified inputs. Test the factory and patched boot paths, interrupted writes, upgrade and downgrade cases in emulation and then on hardware. Never submit the device dump in a commit.
+Verify a clean stock dump and its ROM checksums, partition layout, READID table, selector entry points and cache widths before adding a revision. Pin both complete images and their first blocks, update the compatibility matrices in both projects, and run `python3 spl/identities.py "$SPL_STOCK_DEC" "$SPL_STOCK_MAR" "$SPL_STOCK"` with the current verified inputs. Test the factory and patched boot paths, interrupted writes, upgrade and downgrade cases in emulation and then on hardware. Never submit the device dump in a commit.
 
 </details>
 

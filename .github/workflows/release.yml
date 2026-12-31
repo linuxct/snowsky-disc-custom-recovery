@@ -66,7 +66,7 @@ jobs:
           tar xzf mips-gcc720-glibc229.tar.gz
           echo "$PWD/mips-gcc720-glibc229/bin" >> "$GITHUB_PATH"
 
-      - name: Verify the shared patch against both stock boot partitions
+      - name: Verify the shared patch against all three stock boot partitions
         if: github.event_name != 'pull_request' && github.repository == 'linuxct/snowsky-disc-custom-recovery' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
         env:
           CROSS: mips-linux-gnu-
@@ -179,7 +179,7 @@ jobs:
 
           **Unknown SPL?** Choose **Backup → SPL → Save backup** in SDCR. A clean read saves the full 2 MiB image and its SHA-256 checksum in `backup/SPL/`. SDCR won’t patch or replace an unknown SPL, or restore an unknown backup.
 
-          `custom-spl-patch.bin` is the same 204-byte patch for both [supported SPL revisions](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility). **Do not flash it directly.** Recovery applies it to the verified original, keeps its revision and checks the resulting image. Only the July SPL supports NAND `E5B2`. Downgrades are blocked.
+          `custom-spl-patch.bin` is the same 204-byte patch for the [December 2025, March 2026 and July 2026 SPLs](https://github.com/linuxct/snowsky-disc-custom-recovery#spl-compatibility). **Do not flash it directly.** Patching keeps the installed revision. March and July support NAND `E5B2`. Downgrades are blocked. Thanks to [@puckipedia](https://github.com/puckipedia) for [the March capture](https://github.com/linuxct/snowsky-disc-custom-recovery/issues/9).
 
           Check the downloads with `sha256sum -c SHA256SUMS`. See `build-info.txt` for the supported firmware and SPL hashes.
           NOTES

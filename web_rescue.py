@@ -65,7 +65,7 @@ def build_flasher(root, revision):
     # Exercise the actual linked RAM programs with the same compiler, factory
     # boot identity and selector as this release. No firmware enters the JS.
     env = dict(os.environ, SPL_SELECTOR=str(factory.SELECTOR.resolve()))
-    for name in ('SPL_STOCK', 'SPL_STOCK_DEC'):
+    for name in ('SPL_STOCK', 'SPL_STOCK_DEC', 'SPL_STOCK_MAR'):
         if os.getenv(name):
             env[name] = str(Path(os.environ[name]).resolve())
     subprocess.run(['make', '-s', '-C', 'device', 'test'], cwd=src, env=env, check=True)
@@ -124,7 +124,8 @@ def build(discfw, releases, revision):
                 raise ValueError('This SDCR release predates the July SPL. Supply July via SPL_STOCK.')
             boot = Path(os.environ['SPL_STOCK'])
         # Validate what the installer will actually produce for each revision.
-        for path, rev in ((boot, factory.JUL), (Path(os.environ['SPL_STOCK_DEC']), factory.DEC)):
+        for path, rev in ((boot, factory.JUL), (Path(os.environ['SPL_STOCK_DEC']), factory.DEC),
+                          (Path(os.environ['SPL_STOCK_MAR']), factory.MAR)):
             image = factory.read_stock(path)
             if sha256(image).hexdigest() != rev.stock:
                 raise ValueError(f'Wrong factory image for {rev.date}')

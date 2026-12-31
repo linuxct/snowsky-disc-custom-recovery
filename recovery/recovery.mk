@@ -179,11 +179,11 @@ $(R)/sample.squashfs $(R)/sample-recovery.squashfs: recovery/recovery.mk
 	flags=(); if [[ $(@F) = sample-recovery.squashfs ]]; then touch "$$tmp/etc/init.d/S98FIIO_recovery"; flags=(-noI); fi; \
 	mksquashfs "$$tmp" $@ -comp lzo "$${flags[@]}" -noappend -no-progress -quiet -processors 1
 
-# Optional SPL_STOCK points at a private, known factory mtd0 dump for
-# whole-partition identity and simulated erase/program fault injection.
+# Optional private factory mtd0 dumps, in CLI order: July, December, March.
+# Exercise every supplied pair as well as each dump's own patch and restore.
 recovery-test: $(HOST_TESTS) recovery-ui-test $(R)/sample.squashfs $(R)/sample-recovery.squashfs
 	@set -e; for t in $(filter-out $(R)/test_linux_spl,$(HOST_TESTS)); do echo "Running $$t"; "$$t"; done
-	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)") $(if $(SPL_STOCK_DEC),"$(SPL_STOCK_DEC)")
+	$(R)/test_linux_spl $(if $(SPL_STOCK),"$(SPL_STOCK)") $(if $(SPL_STOCK_DEC),"$(SPL_STOCK_DEC)") $(if $(SPL_STOCK_MAR),"$(SPL_STOCK_MAR)")
 	bash tests/test_mount_ubifs.sh
 
 .PHONY: rescue-kit

@@ -136,7 +136,10 @@ def stage(release, revision, dest, publish, stock_boot):
             nand = DUAL_PROFILES
         else:
             nand = sha256(PROFILES.read_bytes()).hexdigest()
-        if not legacy and any(info.get(k) != v for k, v in factory.patch_metadata().items()):
+        # Released 0.2.x manifests predate March support. The selector is
+        # identical and is checked against every capture in web_rescue.py.
+        revisions = (factory.DEC, factory.JUL) if nand == DUAL_PROFILES else factory.PROFILES
+        if not legacy and any(info.get(k) != v for k, v in factory.patch_metadata(revisions).items()):
             raise ValueError('SDCR release is missing a verified SPL profile')
         if (not re.fullmatch(r'[0-9]+\.[0-9]{2}', firmware) or recovery <= 0 or
                 not info['OTA_URL'].startswith(f'{ARCHIVE}/releases/download/{firmware}/') or

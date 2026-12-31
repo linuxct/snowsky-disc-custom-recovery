@@ -14,7 +14,7 @@ import stock
 
 
 def source_for(version):
-    variable = 'SPL_STOCK_DEC' if version == factory.DEC else 'SPL_STOCK'
+    variable = {factory.DEC: 'SPL_STOCK_DEC', factory.MAR: 'SPL_STOCK_MAR', factory.JUL: 'SPL_STOCK'}[version]
     if os.environ.get(variable):
         return Path(os.environ[variable])
     if version == factory.DEC and os.environ.get('SPL_CAPTURE'):
@@ -72,9 +72,15 @@ class Rescue(unittest.TestCase):
             stock.prepare(source, self.template, self.out)
 
     def test_december_preserves_originals_but_never_arms_cloner(self):
-        source = source_for(factory.DEC)
+        self.check_read_only(factory.DEC)
+
+    def test_march_preserves_originals_but_never_arms_cloner(self):
+        self.check_read_only(factory.MAR)
+
+    def check_read_only(self, revision):
+        source = source_for(revision)
         original = source.read_bytes()
-        self.assertEqual(stock.prepare(source, self.template, self.out), factory.DEC)
+        self.assertEqual(stock.prepare(source, self.template, self.out), revision)
         stock.verify_bundle(self.out, original)
         self.assertEqual([p.name for p in self.out.glob('*.cfg')], ['read-mtd0.cfg'])
         c = configparser.ConfigParser(interpolation=None)
@@ -86,7 +92,7 @@ class Rescue(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'July stock'):
             stock.profile(stock.board_settings(self.template), block, False)
         (self.out / 'restore-stock-block0.cfg').touch()
-        with self.assertRaisesRegex(ValueError, 'December Cloner writer'):
+        with self.assertRaisesRegex(ValueError, 'pre-July Cloner writer'):
             stock.verify_bundle(self.out, original)
 
     def test_foreign_inputs_are_not_restore_sources(self):

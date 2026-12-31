@@ -78,6 +78,8 @@ $(SPL_DIR)/rescue-read.bin: INLINE_SFC := $(SPL_DIR)/disc-sfc.c
 $(SPL_DIR)/rescue-read.bin: $(SPL_DIR)/disc-power.h
 $(SPL_DIR)/rescue-write.bin: SPL_VARIANT := -DWRITE_RESCUE
 $(SPL_DIR)/rescue-main.bin: SPL_VARIANT := -DWRITE_RESCUE -DRESCUE_MAINOS
+# Keep the complete interrupted-write SHA-256 table in the 10 KiB SRAM window.
+$(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: private SPL_FLAGS += -flto
 $(SPL_DIR)/rescue-write.bin $(SPL_DIR)/rescue-main.bin: spl/boot-block.h $(SPL_DIR)/boot-identities.h $(SPL_DIR)/boot-layout.h $(SPL_HASH)
 rescue-probes: $(RESCUE_USB)
 rescue-test: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
@@ -85,8 +87,8 @@ rescue-test: rescue-probes $(SPL_DIR)/custom-spl-patch.bin
 
 # Build separate installer and stock rescue profiles from the same WebUSB engine.
 # The Pages job supplies web-releases.json, web-sdcr.json and web-sdcr.sha.
-WEB_REV := c4d1e3338e5e5b3f1dc9e7bf42a67e76a30c5605
-WEB_SHA := 25bb77c35825e48aeffb31c1ead233600429640a7ae4625d75c7795c398babfe
+WEB_REV := 41500d636cb1123c98c814cc70cc21d0c737f6ed
+WEB_SHA := ff92ddff42640da3c3655fe77e692a46d04f2470dab613c46784cd8c28151f4b
 WEB_TAR := .build/x2000-$(WEB_REV).tar.gz
 $(WEB_TAR):
 	mkdir -p $(@D)
@@ -129,6 +131,9 @@ factory-test: $(SPL_DIR)/custom-spl-patch.bin $(SPL_DIR)/factory-usb.bin
 	$(SPL_PYTHON) tests/test_factory.py
 ifdef SPL_STOCK_DEC
 	SPL_STOCK="$(SPL_STOCK_DEC)" $(SPL_PYTHON) tests/test_factory.py
+endif
+ifdef SPL_STOCK_MAR
+	SPL_STOCK="$(SPL_STOCK_MAR)" $(SPL_PYTHON) tests/test_factory.py
 endif
 
 custom-spl-test: $(CUSTOM_SPL_IMAGES) $(SPL_DIR)/custom-spl-patch.bin

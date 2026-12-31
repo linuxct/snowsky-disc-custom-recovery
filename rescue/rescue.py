@@ -48,7 +48,7 @@ class Kit:
     main_nand_ids: frozenset[int]
 
     def __post_init__(self):
-        # Even a complete December installation is a source, never a rescue
+        # An older stock installation is a source, never a rescue
         # destination. Pin the entire immutable target before any partition I/O.
         import factory
         if len(self.boot) != BOOT_BLOCKS * BLOCK or sha256(self.boot).hexdigest() != factory.JUL.stock:

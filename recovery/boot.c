@@ -31,7 +31,7 @@ static const char *check_nand_profile(unsigned spare, unsigned *support) {
     struct disc_nand profile;
     const char *err = disc_nand_probe(spare, (char *)boot, sizeof boot, &profile);
     if (err) return err;
-    *support = DISC_DEC | DISC_JUL;
+    *support = DISC_DEC | DISC_MAR | DISC_JUL;
     for (unsigned i = 0; i < DISC_PROFILE_COUNT; ++i)
         if (disc_nand_matches(&profile, &disc_profiles[i])) *support &= masks[i];
     return NULL;

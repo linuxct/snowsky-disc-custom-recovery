@@ -17,13 +17,16 @@ const char *os_boot_recovery(void);
 
 /* Installation is only allowed from an idle recovery. Never change mtd5. */
 enum boot_image {
-    BOOT_UNKNOWN, BOOT_DEC_STOCK, BOOT_DEC_CUSTOM, BOOT_JUL_STOCK, BOOT_JUL_CUSTOM
+    BOOT_UNKNOWN,
+    BOOT_DEC_STOCK, BOOT_DEC_CUSTOM,
+    BOOT_MAR_STOCK, BOOT_MAR_CUSTOM,
+    BOOT_JUL_STOCK, BOOT_JUL_CUSTOM
 };
 static inline int boot_stock(enum boot_image image) {
-    return image == BOOT_DEC_STOCK || image == BOOT_JUL_STOCK;
+    return image == BOOT_DEC_STOCK || image == BOOT_MAR_STOCK || image == BOOT_JUL_STOCK;
 }
 static inline int boot_custom(enum boot_image image) {
-    return image == BOOT_DEC_CUSTOM || image == BOOT_JUL_CUSTOM;
+    return image == BOOT_DEC_CUSTOM || image == BOOT_MAR_CUSTOM || image == BOOT_JUL_CUSTOM;
 }
 const char *spl_review(enum boot_image *installed);
 const char *spl_backup(enum boot_image *installed, unsigned char sha[SHA_LEN]);

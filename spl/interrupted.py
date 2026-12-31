@@ -1,9 +1,27 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Block-zero SHA-256 after power loss at a page boundary before the partition
-map. Derived from and checked against both stock and both patched images in
+map. Derived from and checked against every stock and patched image in
 spl/identities.py. The list includes the fully erased block, not complete SPLs.
 """
 INTERRUPTED = frozenset((
+    '0bca8419734955b3f18e3a9c58f62c4d4762f91909dbcd11fb82e1de40b1c23a',
+    '0d941bc78fbc0667c9621a6a46250b2e760114731a87e9a3c90df2130cb02451',
+    '2d2ceab1517a3b9c3787dad9768d1e3f6a253f97e9cd69836667187866fb6fd5',
+    '31eb25ec007b324c50622d73c92fb5fc8f1d2daa4904cf01cee72ad564a27d69',
+    '3eada0a54d35767dc8877a843ab4f5ad222a8e953da1ca4cb9f2c2571a7d71c4',
+    '5355ad85fd4fc8f0bb5c48f0c845e95f05eedc1d471090d368b1eba1a5a0f24c',
+    '769e8dcd65c097f69f6454c1ffecf31ee5caef652e4d4bf796c0a2da0c2dd011',
+    '889b9d0dfdf76a1f60d41783a5ec611b281727c17d7742cbfaec04073ae9b63b',
+    '8f1b64f7d452118957458c03b6896087350b601115706214ec6ed0a8b0ac1586',
+    '9f080f679ec4bf56495a1f9cdc0fd7aa574d9c705e3f0b9320e6917eced89d95',
+    'a24944f7290bd8fda80a517946fbba8e006031428fcc096fa3b783993f9bb2e4',
+    'a4c0aba0dcc354290e615960c872af7d1ccf0d24b2f0232a48989647334fc0b1',
+    'a7b6eaf1ae1f46afe349aa7a26aabfa865b8158e9a24f1f131ccd825adfee6d3',
+    'aa8c84a9b8e739aeac66bf2598ff92dc5352c772a3249fb97233e74399f1df1e',
+    'aee9d9af82cc273c1aa12babd2a37ec1789da013cc728d51d7450cc242353c35',
+    'caae8c44523d97c0aa53c32b3ebfa754adb2385172bd0d0803c67f3f21d5728a',
+    'cfa463a019216f03d7bb218a3e2762eeb2115d000f0393b1452621e7efdee046',
+    'e0481ad1f2f5f7a37777766650d57af6bd5e3c49d3b3e98b2aa8153e04043194',
     'b5a41c3758763bbec72769fab4a2533bf2db0b6312d93d25a695f9e4b9e02260',
     '4f6cb70e8f76ffd7c8d1fd5376d4274a1269bf08b2933c2499adf8c2fc665053',
     '7851586dfb0843d7620bf02ef26a0f6f122e5de8e184e941a818411459b5e02c',

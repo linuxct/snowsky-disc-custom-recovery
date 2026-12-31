@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Generate the USB probes' block-zero identities, or check them against both captures."""
+"""Generate the USB probes' block-zero identities, or verify all three captures."""
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -8,7 +8,7 @@ import factory
 from interrupted import INTERRUPTED
 
 
-def verify(december, july):
+def verify(december, march, july):
     seen = set()
     selector = factory.SELECTOR.read_bytes()
     widths = {}
@@ -20,7 +20,7 @@ def verify(december, july):
             widths[chip] = width
     if widths.keys() != factory.COVERAGE.keys():
         raise ValueError('Missing or obsolete SPL support masks')
-    for rev, path in zip(factory.PROFILES, (december, july)):
+    for rev, path in zip(factory.PROFILES, (december, march, july), strict=True):
         stock = factory.read_stock(path)
         if sha256(stock).hexdigest() != rev.stock or factory.body_end(stock) != rev.end:
             raise ValueError(f'Expected the {rev.date} factory SPL')
@@ -47,11 +47,12 @@ def initializer(digest):
 
 
 def header():
-    for name, rev in (('dec', factory.DEC), ('jul', factory.JUL)):
-        for field in ('stock_block', 'custom_block'):
-            print(f'static const u8 {name}_{field}[32] = {initializer(getattr(rev, field))};')
-        print(f'#define {name.upper()}_CODE_CRC {rev.code_crc:#04x}')
-        print(f'#define {name.upper()}_HEAD_CRC {rev.head_crc:#04x}')
+    print('static const struct boot_pin { u8 stock[32], custom[32], mask, code_crc, head_crc; } pins[] = {')
+    for i, rev in enumerate(factory.PROFILES):
+        print(f'    {{{initializer(rev.stock_block)}, {initializer(rev.custom_block)}, '
+              f'{1 << i}, {rev.code_crc:#04x}, {rev.head_crc:#04x}}},')
+    print('};')
+    print(f'#define JUL_STOCK_BLOCK pins[{factory.PROFILES.index(factory.JUL)}].stock')
     print('#ifdef WRITE_RESCUE\nstatic const u8 interrupted[][32] = {')
     for digest in sorted(INTERRUPTED):
         print(f'    {initializer(digest)},')

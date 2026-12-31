@@ -91,7 +91,8 @@ class BootSelection(unittest.TestCase):
         image = bytes(run.IMAGE_BYTES)
         self.enterContext(patch.object(run, 'KERNEL_SHA', sha256(image).hexdigest()))
         self.enterContext(patch.object(run.time, 'sleep', lambda seconds: None))
-        for version, chip in [(run.factory.DEC, 0x0b12), (run.factory.JUL, 0xe5b2)]:
+        for version in run.factory.PROFILES:
+            chip = 0x0b12 if version == run.factory.DEC else 0xe5b2
             with self.subTest(version=version.date):
                 original = run.factory.read_stock(source_for(version))
                 board = BootBoard(original)

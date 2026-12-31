@@ -1,5 +1,5 @@
 /* X2000 PM 40.2, 40.3, 40.7. FiiO clears BSS through 0xb240511b
- * (December) or 0xb240514b (July). Calls inherit board_init's cached alias. */
+ * (December) or 0xb240514b (March/July). Calls inherit board_init's cached alias. */
 OUTPUT_ARCH(mips)
 ENTRY(factory_start)
 stock_parse = 0xb2403054;

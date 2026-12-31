@@ -96,7 +96,7 @@ def built_image(variant):
 
 
 # X2000 PM 40.7: 20 KiB from BASE. Only the identity-checked FiiO diagnostic
-# uses the larger window. Leave room for July's BSS, through 0xb240514b.
+# uses the larger window. Leave room for the March/July BSS through 0xb240514b.
 FACTORY_START = 0xb2405150
 CHECK_HEADER, DIAGNOSE = FACTORY_START + 0x10, FACTORY_START + 0xa0
 

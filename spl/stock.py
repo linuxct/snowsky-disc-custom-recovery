@@ -99,7 +99,7 @@ def verify_bundle(directory, original):
     if hashlib.sha256(memoryview(original)[:BLOCK]).hexdigest() == factory.JUL.stock_block:
         policies.append((RESTORE, block, False))
     elif (directory / RESTORE).exists() or (directory / RESTORE).is_symlink():
-        raise ValueError('Unsafe December Cloner writer; prepare a new directory from stock-mtd0.bin')
+        raise ValueError('Unsafe pre-July Cloner writer; prepare a new directory from stock-mtd0.bin')
     for name, target, readback in policies:
         path = directory / name
         if path.read_text() != profile(board_settings(path), target, readback):
@@ -121,7 +121,7 @@ def main():
         if version == factory.JUL:
             print('Restore only on the matching DISC with a known-good physical block 0.')
         else:
-            print('December backup and readback only. Use a version-checked tool for restoration.')
+            print('Backup and readback only. Use a version-checked tool for restoration.')
         print('Verify the full 2 MiB via a separate read before normal boot.')
     else:
         version = factory.profile(hashlib.sha256(factory.read_stock(args.dump)).hexdigest())

@@ -46,7 +46,7 @@ class StockNand(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get('SPL_STOCK'), 'No verified factory SPL')
     def test_stock_and_custom_selector_load_across_planes(self):
-        for key in ('SPL_STOCK', 'SPL_STOCK_DEC'):
+        for key in ('SPL_STOCK', 'SPL_STOCK_DEC', 'SPL_STOCK_MAR'):
             if os.environ.get(key):
                 stock = factory.read_stock(Path(os.environ[key]))
                 revision = factory.profile(sha256(stock).hexdigest())

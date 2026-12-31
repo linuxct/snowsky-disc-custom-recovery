@@ -135,7 +135,7 @@ class RescueTests(unittest.TestCase):
         cls.stock = bytes(boot)
         model = f.JUL._replace(stock=sha256(boot).hexdigest(), stock_block=sha256(boot[:r.BLOCK]).hexdigest())
         cls.enterClassContext(patch.object(f, 'JUL', model))
-        cls.enterClassContext(patch.object(f, 'PROFILES', (f.DEC, model)))
+        cls.enterClassContext(patch.object(f, 'PROFILES', (f.DEC, f.MAR, model)))
 
     def setUp(self):
         self.b = RescueBoard()
@@ -297,7 +297,8 @@ class RescueTests(unittest.TestCase):
                                    ('block', run.record(run.RECOVERY)[:-1] + b'X', 'unrecognized'),
                                    ('markers', {OTA+1: iter([255, 0])}, 'inconsistent'),
                                    ('markers', {MTD3+1: itertools.repeat(0)}, 'bad physical'),
-                                   ('markers', {1: iter([0])}, 'bad physical'),
+                                   ('markers', {1: iter([0, 0])}, 'bad physical'),
+                                   ('markers', {1: iter([255, 0])}, 'inconsistent'),
                                    ('status', {OTA+3: 0x20}, 'Uncorrectable NAND ECC'),
                                    ('status', {MTD3+63: 0x20}, 'Uncorrectable NAND ECC'),
                                    ('status', {MTD1: 0x20}, 'Uncorrectable NAND ECC'),
@@ -625,12 +626,23 @@ class RescueTests(unittest.TestCase):
         self.assertEqual(self.b.features[0xa0], 0x38)
         self.assertEqual(self.b.block, run.record(run.MAIN))
 
-    def variants(self):
+    def earlier_stock(self):
+        f = run.factory
+        for revision, key in ((f.DEC, 'SPL_STOCK_DEC'), (f.MAR, 'SPL_STOCK_MAR')):
+            if os.getenv(key):
+                stock = f.read_stock(Path(os.environ[key]))
+                self.assertEqual(sha256(stock).hexdigest(), revision.stock)
+                yield stock
+
+    def variants(self, *, keep=False):
         f = run.factory
         selector = Path(os.environ.get('SPL_SELECTOR', f.SELECTOR)).read_bytes()
-        dec = f.read_stock(Path(os.environ['SPL_STOCK_DEC']))
-        self.assertEqual(sha256(dec).hexdigest(), f.DEC.stock)
-        return dec, f.patch(dec, selector), f.patch(self.stock, selector)
+        for original in itertools.chain(self.earlier_stock(), (self.stock,)):
+            if keep or original != self.stock:
+                yield original
+            yield f.patch(original, selector)
+            if keep:
+                yield self.derivative(original)
 
     @staticmethod
     def derivative(stock):
@@ -641,10 +653,9 @@ class RescueTests(unittest.TestCase):
         first[f.HEAD_CRC] = f.crc7(first[:f.HEAD_CRC])
         return bytes(first)
 
-    @unittest.skipUnless(BOTH_STOCK, 'set SPL_STOCK and SPL_STOCK_DEC for both SPL families')
+    @unittest.skipUnless(BOTH_STOCK, 'set SPL_STOCK and SPL_STOCK_DEC for SPL transitions')
     def test_keep_compatible_stock_custom_and_third_party_spl(self):
-        dec, dec_custom, jul_custom = self.variants()
-        for source in (dec, dec_custom, jul_custom, self.derivative(dec), self.derivative(self.stock)):
+        for source in self.variants(keep=True):
             with self.subTest(source=sha256(source).hexdigest()):
                 self.b.pages = {MTD3: KERNEL, MTD1: MAIN[:r.PAGE]}
                 self.b.set_boot(source)
@@ -693,7 +704,7 @@ class RescueTests(unittest.TestCase):
 
     @unittest.skipUnless(BOTH_STOCK, 'set SPL_STOCK and SPL_STOCK_DEC for SPL transitions')
     def test_incompatible_source_cannot_be_kept_or_repaired_before_full_preflight(self):
-        dec, custom, _ = self.variants()
+        dec, custom = itertools.islice(self.variants(), 2)
         self.b.id = 0xe5b2
         for image in (dec, custom, self.derivative(dec)):
             self.b.set_boot(image)
@@ -740,12 +751,13 @@ class RescueTests(unittest.TestCase):
         self.assertFalse(self.b.changes)
         self.assertNotIn(0x1f, self.b.commands)
 
-    @unittest.skipUnless(BOTH_STOCK, 'set SPL_STOCK and SPL_STOCK_DEC for interrupted programs')
-    def test_only_exact_torn_page_streams_from_both_revisions(self):
+    @unittest.skipUnless(BOTH_STOCK and os.getenv('SPL_STOCK_MAR'),
+                         'set SPL_STOCK, SPL_STOCK_DEC and SPL_STOCK_MAR for interrupted programs')
+    def test_only_exact_torn_page_streams_from_reviewed_revisions(self):
         from interrupted import INTERRUPTED
         expected = set()
         self.b.id = 0xe5b2
-        for image in (self.stock, *self.variants()):
+        for image in itertools.chain((self.stock,), self.variants()):
             with self.subTest(source=sha256(image).hexdigest()):
                 for end in range(0, 0x5801, r.PAGE):
                     first = image[:end] + ERASED[end:]
